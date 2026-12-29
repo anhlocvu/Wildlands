@@ -1,0 +1,81 @@
+// One local player, using the same simulation and packet handlers as the
+// dedicated server. No network host, background thread or child process.
+#include "instance.nvgt"
+#include "../../server/includes/runtime.nvgt"
+
+class OfflineGame {
+	ServerCtx ctx;
+	PlayerSession player;
+	instance@ save_lock;
+	timer elapsed;
+	uint64 next_tick = 0;
+
+	bool open(const string&in profile_dir, string&out err) {
+		ctx.offline = true;
+		ctx.headless = true;
+		ctx.server_name = "Offline World";
+		ctx.data_dir = profile_dir + "/offline";
+		@save_lock = instance(GAME_APP + ctx.data_dir);
+		if (save_lock.is_already_running) {
+			err = "This offline world is already open in another game.";
+			return false;
+		}
+		if (!directory_exists(profile_dir)) directory_create(profile_dir);
+		if (!directory_exists(ctx.data_dir) && !directory_create(ctx.data_dir)) {
+			err = "Cannot create the offline save folder.";
+			return false;
+		}
+		ctx.logger.log_path = ctx.data_dir + "/game.log";
+		ctx.maps_dir = directory_exists("server/maps") ? "server/maps" : "../server/maps";
+		ctx.active_map_path = ctx.maps_dir + "/wildlands_valley.map";
+		if (!file_exists(ctx.active_map_path)) {
+			err = "Missing server/maps/wildlands_valley.map. Keep the game folders together.";
+			return false;
+		}
+		if (!load_server_world(ctx, err)) return false;
+
+		// This identity belongs only to the local profile. No online credentials
+		// are read or issued to the client, even when switching modes.
+		AccountRecord@ acc = ctx.accounts.find("Player");
+		if (@acc == null) {
+			MapInstance@ mi = ctx.default_map();
+			MapSpawn@ sp = mi.map.spawns[0];
+			string unused;
+			if (!ctx.accounts.register_account("Player", generate_session_token(), sp.x, sp.y, sp.z,
+				acc, err, unused, mi.slug, "offline")) return false;
+			acc.token_hash = "";
+		}
+		acc.rank = RANK_PLAYER;
+		ctx.accounts.dev_names.resize(0);
+		player.peer_id = 1;
+		player.ip = "offline";
+		ctx.sessions.insert_last(player);
+		elapsed.restart();
+		handle_control_packet(ctx, player, pkt_parse(pkt_3("HELLO", "" + PROTO_VERSION, GAME_VERSION)), 0, int64(TIME_STAMP));
+		complete_login(ctx, player, acc, "", 1);
+		ctx.next_autosave_ms = 10000;
+		return ctx.accounts.save(err);
+	}
+
+	void send(uint channel, const string&in message) {
+		receive_player_packet(ctx, player, channel, message, elapsed.elapsed + 1, int64(TIME_STAMP));
+	}
+
+	void pump() {
+		uint64 now = elapsed.elapsed + 1;
+		// Bound catch-up after a long modal dialog or system suspend.
+		if (now > next_tick + 4 * TICK_MS) next_tick = now;
+		while (next_tick <= now) {
+			step_server_world(ctx, next_tick, int64(TIME_STAMP));
+			next_tick += TICK_MS;
+		}
+	}
+
+	bool save(string&out err) {
+		ctx_sync_session_account(ctx, player, int64(TIME_STAMP), elapsed.elapsed + 1);
+		if (!ctx.accounts.save(err)) return false;
+		if (ctx.objects_dirty && !world_save_objects(ctx, err)) return false;
+		if (ctx.report_store.dirty && !ctx.report_store.save(err)) return false;
+		return true;
+	}
+}

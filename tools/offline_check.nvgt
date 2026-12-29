@@ -1,0 +1,59 @@
+#pragma console
+#include "../client/includes/net_client.nvgt"
+
+void require_offline(bool ok, const string&in label) {
+	if (ok) return;
+	println("FAIL: " + label);
+	exit(1);
+}
+
+void main() {
+	init_catalog();
+	ClientProfile prof;
+	prof.dir_override = "_tmp_offline_test";
+	string dir = prof.app_dir() + "/offline";
+	require_offline(!directory_exists(prof.app_dir()), "Use a fresh offline test folder.");
+	g_audio.init(true, prof);
+	buffers_init();
+	NetClient nc;
+	bool opened = nc.start_offline(prof);
+	require_offline(opened, "Open offline game. " + nc.disconnect_reason);
+	require_offline(@nc.net == null && @nc.offline.ctx.net == null, "No ENet host or client");
+	require_offline(nc.state == CONN_READY && nc.map_loaded && nc.offline.ctx.maps.length() >= 2, "Map sync");
+	require_offline(nc.my_rank == RANK_PLAYER && !nc.is_guest && nc.inv.length() > 0, "Persistent player");
+	nc.request_ping(false);
+	nc.send_input(IN_FWD, 90);
+	timer t;
+	while (t.elapsed < 600) { wait(5); nc.pump(); }
+	nc.send_input(0, 90);
+	require_offline(nc.ping_rtt_ms >= 0 && nc.snap_received && nc.my_x > 50, "Ping, movement and snapshots");
+	double x = nc.my_x;
+	nc.send_control("ACT|assign_hand|left|0");
+	nc.pump();
+	require_offline(nc.left_hand_id == "stone_axe", "Hand assignment");
+	nc.offline.player.add_item("chest_kit", 1);
+	nc.send_control("ACT|build|chest");
+	nc.pump();
+	require_offline(nc.objs.length() == 1 && nc.objs[0].type == "chest", "Build a chest");
+	nc.disconnect_clean();
+	require_offline(@nc.offline == null && nc.state == CONN_IDLE, "World closed");
+	require_offline(!file_exists(prof.wallet_path()), "Offline play must not create wallet entries");
+	require_offline(nc.start_offline(prof), "Reopen offline game");
+	t.restart();
+	while (!nc.snap_received && t.elapsed < 1000) { wait(5); nc.pump(); }
+	require_offline(nc.snap_received && abs(nc.my_x - x) <= 1 && nc.my_x > 50 && nc.left_hand_id == "stone_axe", "Position and equipment restored");
+	require_offline(nc.objs.length() == 1 && nc.objs[0].type == "chest", "Chest restored");
+	nc.disconnect_clean();
+
+	// Refuse a damaged save without overwriting it or entering the world.
+	string db = dir + "/accounts.dat";
+	file_put_contents(db, "invalid", false);
+	require_offline(!nc.start_offline(prof), "Reject damaged save");
+	nc.disconnect_clean();
+	require_offline(file_get_contents(db) == "invalid" && @nc.offline == null, "Failed load leaves save untouched");
+	string[]@ files = find_files(dir + "/*");
+	for (uint i = 0; i < files.length(); i++) file_delete(dir + "/" + files[i]);
+	directory_delete(dir);
+	directory_delete(prof.app_dir());
+	println("PASS: Offline simulation, save, reopen and load errors");
+}

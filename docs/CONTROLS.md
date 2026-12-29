@@ -3,6 +3,8 @@
 All in-game controls support full remapping in **Settings -> Key Remapping** (with conflict confirmation and Reset to Defaults).
 
 ## 1. Main Menu, Menus & Forms
+- **Play Offline** starts or resumes one local world. Open `Wildlands.exe` in the game folder, choose the first menu item and press **Enter**. Keep `client/sounds` and `server/maps` in place. No server program, internet connection or sign-in is needed. To skip the menu, run `Wildlands.exe --offline`.
+- **Escape → Save and Return to Main Menu** saves the offline character and built structures. The game also autosaves every ten seconds. Offline saves live in the `offline` folder of your Wildlands profile, separate from online accounts.
 - **Connect** *(Main Menu)*: Connects to `MAIN_SERVER_HOST` on `DEFAULT_PORT`. When running uncompiled from `client.nvgt` (`!SCRIPT_COMPILED`), developers can press **`F1`** to switch to `Main server` or **`F2`** to switch to `Localhost` (`127.0.0.1`) with spoken confirmation.
 - **Credits** *(Main Menu)*: Studio credits and developer note (`LC Boy`).
 - **Up / Down**: Move between menu items or list options (speaks item & position; wraps cleanly)

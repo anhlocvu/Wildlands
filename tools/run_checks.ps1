@@ -1,11 +1,12 @@
 # Full automated verification harness for Wildlands Online (Windows).
 # Always cleans up temporary test folders and spawned server processes on exit.
 
+param([string]$Nvgt = "C:\nvgt\nvgt.exe")
+
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-$Nvgt = "C:\nvgt\nvgt.exe"
 $TmpData = Join-Path $Root "tools\_tmp_net_test"
 $TestPort = 7199
 $ServerProc = $null
@@ -42,6 +43,20 @@ function Cleanup-Harness {
     }
 }
 
+function Build-GameBinary([string]$Name) {
+    # NVGT can produce either an executable or a zip. Never smoke-test the
+    # older executable from the checkout when this build produced a zip.
+    $base = Join-Path $Root "$Name\$Name"
+    $start = [DateTime]::UtcNow
+    & $Nvgt -c "$base.nvgt"
+    if ($LASTEXITCODE -ne 0) { throw "$Name compile failed" }
+    if ((Test-Path "$base.zip") -and (Get-Item "$base.zip").LastWriteTimeUtc -ge $start) {
+        Expand-Archive -LiteralPath "$base.zip" -DestinationPath (Split-Path $base) -Force
+    } elseif (!(Test-Path "$base.exe") -or (Get-Item "$base.exe").LastWriteTimeUtc -lt $start) {
+        throw "No new binary for $Name"
+    }
+}
+
 function Start-TestServer {
     param([int]$Port = $TestPort, [string]$DataDir = $TmpData, [string]$MapsDir = "", [switch]$ProdMode)
     $srvExe = Join-Path $Root "server\server.exe"
@@ -69,17 +84,22 @@ function Stop-TestServer {
 
 try {
     Write-Host "=== 1. Offline Unit Checks ==="
-    foreach ($chk in @("tools\common_check.nvgt", "tools\map_check.nvgt", "tools\auth_check.nvgt", "tools\asset_check.nvgt", "tools\client_profile_check.nvgt")) {
+    foreach ($chk in @("tools\common_check.nvgt", "tools\map_check.nvgt", "tools\auth_check.nvgt", "tools\asset_check.nvgt", "tools\client_profile_check.nvgt", "tools\offline_check.nvgt")) {
         Write-Host "Running $chk..."
         & $Nvgt $chk
         if ($LASTEXITCODE -ne 0) { throw "Check failed: $chk (exit $LASTEXITCODE)" }
     }
 
     Write-Host "`n=== 2. Compile Server & Client Binaries ==="
-    & $Nvgt -c server/server.nvgt
-    if ($LASTEXITCODE -ne 0) { throw "Server compile failed" }
-    & $Nvgt -c client/client.nvgt
-    if ($LASTEXITCODE -ne 0) { throw "Client compile failed" }
+    Build-GameBinary server
+    Build-GameBinary client
+    Copy-Item -LiteralPath "client\client.exe" -Destination "Wildlands.exe" -Force
+    $TmpCliSmoke = Join-Path $Root "tools\_tmp_cli_smoke"
+    Write-Host "Running standalone Wildlands.exe before starting any server..."
+    $solo = Start-Process -FilePath (Join-Path $Root "Wildlands.exe") -ArgumentList "--headless","--smoke-test","--offline","--profile-dir",$TmpCliSmoke -WindowStyle Hidden -PassThru -Wait
+    if ($solo.ExitCode -ne 0 -or !(Test-Path "$TmpCliSmoke\offline\accounts.dat")) {
+        throw "Offline game smoke test failed (exit $($solo.ExitCode))"
+    }
 
     Write-Host "`n=== 3. E2E Network Integration (Phase 1: Handshake, Auth, World, Verticality, Multi-Map, Builder F8, Staff F9) ==="
     if (Test-Path $TmpData) { Remove-Item -Path $TmpData -Recurse -Force }

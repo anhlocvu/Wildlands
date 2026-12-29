@@ -295,8 +295,8 @@ void admin_handle_mod(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, int64 now_
 		}
 		ctx.logger.log("MOD", ps.name + " kicked " + target_live.name + ": " + reason);
 		ctx.send_control(target_live, pkt_3("REFUSE", "kicked", wire_escape("You were kicked by " + ps.name + ". Reason: " + reason)));
-		ctx.net.flush();
-		ctx.net.disconnect_peer_softly(target_live.peer_id);
+		ctx.flush();
+		ctx.disconnect_peer(target_live.peer_id);
 		target_live.peer_id = 0;
 		target_live.authed = false;
 		ctx.broadcast_speech(MBUF_SYSTEM, false, target_live.name + " was kicked.");
@@ -329,8 +329,8 @@ void admin_handle_mod(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, int64 now_
 		ctx.logger.log("MOD", ps.name + " banned " + target_acc.name + " " + dur_str + ": " + reason);
 		if (@target_live != null && target_live.peer_id != 0) {
 			ctx.send_control(target_live, pkt_3("REFUSE", "banned", wire_escape("You are banned " + dur_str + ". Reason: " + reason)));
-			ctx.net.flush();
-			ctx.net.disconnect_peer_softly(target_live.peer_id);
+			ctx.flush();
+			ctx.disconnect_peer(target_live.peer_id);
 			target_live.peer_id = 0;
 			target_live.authed = false;
 		}

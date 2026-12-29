@@ -321,7 +321,17 @@ class MapInstance {
 	}
 }
 
+// Offline replies are drained by the client pump after the server finishes
+// handling the current action. This avoids re-entering either packet handler.
+class LocalPacket {
+	uint8 channel;
+	string message;
+	LocalPacket(uint8 ch, const string&in msg) { channel = ch; message = msg; }
+}
+
 class ServerCtx {
+	bool offline = false;
+	LocalPacket@[] replies;
 	network@ net = null;
 	ServerLogger logger;
 	AccountStore accounts;
@@ -436,10 +446,19 @@ class ServerCtx {
 		return null;
 	}
 
+	void flush() {
+		if (@net != null) net.flush();
+	}
+
+	void disconnect_peer(uint64 id) {
+		if (@net != null) net.disconnect_peer_softly(id);
+	}
+
 	void send_ch(uint64 peer_id, uint8 ch, const string&in msg, bool reliable = true) {
-		if (@net == null || peer_id == 0) return;
+		if (peer_id == 0) return;
 		if (!fits_udp(msg) && !reliable) return;
-		net.send(peer_id, msg, ch, reliable);
+		if (offline) replies.insert_last(LocalPacket(ch, msg));
+		else if (@net != null) net.send(peer_id, msg, ch, reliable);
 	}
 
 	void send_speech(PlayerSession@ ps, uint buf_ch, bool interrupt, const string&in text) {

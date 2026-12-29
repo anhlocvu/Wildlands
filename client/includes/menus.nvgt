@@ -654,8 +654,12 @@ string run_pause_menu(NetClient@ nc, ClientProfile@ prof) {
 	m.add_item("Guides (Builder and Staff Reference)", "guides");
 	m.add_item("News and Changelog", "news");
 	m.add_item("Learn Game Sounds", "sounds");
-	m.add_item("Sign Out and Forget Saved Login", "signout");
-	m.add_item("Disconnect to Main Menu", "disconnect");
+	if (@nc.offline != null) {
+		m.add_item("Save and Return to Main Menu", "disconnect");
+	} else {
+		m.add_item("Sign Out and Forget Saved Login", "signout");
+		m.add_item("Disconnect to Main Menu", "disconnect");
+	}
 
 	while (m.monitor()) {
 		wait(5);

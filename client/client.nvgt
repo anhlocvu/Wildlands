@@ -11,6 +11,7 @@ bool g_cli_headless = false;
 bool g_cli_test_mode = false;
 bool g_cli_autoconnect = false;
 bool g_cli_smoke_test = false;
+bool g_cli_offline = false;
 string g_cli_host = "";
 uint16 g_cli_port = DEFAULT_PORT;
 
@@ -26,6 +27,7 @@ void parse_client_cli() {
 		if (a == "--test-mode") { g_cli_test_mode = true; continue; }
 		if (a == "--connect-now") { g_cli_autoconnect = true; continue; }
 		if (a == "--smoke-test") { g_cli_smoke_test = true; continue; }
+		if (a == "--offline") { g_cli_offline = true; continue; }
 		if (a == "--profile-dir" && i + 1 < tok.length()) {
 			g_profile.dir_override = tok[++i];
 			continue;
@@ -183,6 +185,8 @@ void run_world_session() {
 			if (g_net.map_builder_active) {
 				run_map_builder_palette(g_net);
 			} else {
+				g_net.send_input(0, g_net.my_facing);
+				last_sent_mask = 0;
 				string p_act = run_pause_menu(g_net, g_profile);
 				if (p_act != "resume") {
 					g_net.disconnect_clean();
@@ -405,9 +409,13 @@ int run_client_smoke_test() {
 	if (mm.item_count != 1) return 1;
 	if (!file_exists(sfx_path("ui/menu_move.ogg"))) return 2;
 
-	if (g_cli_host.length() > 0) {
-		if (!g_net.start_connect(g_cli_host, g_cli_port, g_profile, 4000)) return 3;
-		if (!g_net.auth_with_register("SmokeUser", "smokepass123", true, 4000)) return 4;
+	if (g_cli_offline || g_cli_host.length() > 0) {
+		if (g_cli_offline) {
+			if (!g_net.start_offline(g_profile)) return 7;
+		} else {
+			if (!g_net.start_connect(g_cli_host, g_cli_port, g_profile, 4000)) return 3;
+			if (!g_net.auth_with_register("SmokeUser", "smokepass123", true, 4000)) return 4;
+		}
 		timer wt;
 		while (wt.elapsed < 3500 && (!g_net.map_loaded || !g_net.snap_received)) {
 			wait(5);
@@ -447,7 +455,7 @@ void main() {
 		exit(rc);
 	}
 
-	if (g_cli_autoconnect) {
+	if (g_cli_autoconnect && !g_cli_offline) {
 		string h = g_cli_host.length() > 0 ? g_cli_host : LOCAL_SERVER_HOST;
 		if (handle_auth_flow(h, g_cli_port)) {
 			run_world_session();
@@ -460,6 +468,7 @@ void main() {
 	g_audio.set_menu_music(true);
 	string selected_connect_host = MAIN_SERVER_HOST;
 
+	bool launch_offline = g_cli_offline;
 	while (true) {
 		menu mm;
 		init_std_menu(mm, GAME_NAME + ". Main Menu. %0 options.");
@@ -467,6 +476,7 @@ void main() {
 			mm.intro_interrupt = false;
 			g_preserve_main_speech = false;
 		}
+		mm.add_item("Play Offline", "offline");
 		mm.add_item("Connect", "connect");
 		mm.add_item("Settings and Audio Mixer", "settings");
 		mm.add_item("Interactive Audio Tutorial", "tutorial");
@@ -474,7 +484,7 @@ void main() {
 		mm.add_item("Credits", "credits");
 		mm.add_item("Exit Game", "exit");
 
-		while (mm.monitor()) {
+		while (!launch_offline && mm.monitor()) {
 			wait(5);
 			g_audio.tick_menu_audio();
 			if (!SCRIPT_COMPILED) {
@@ -490,7 +500,8 @@ void main() {
 			}
 		}
 
-		string sel = mm.selected_item_id;
+		string sel = launch_offline ? "offline" : mm.selected_item_id;
+		launch_offline = false;
 		if (sel.length() == 0 || sel == "exit") {
 			g_audio.play_ui_cue("menu_back.ogg", 0.8f);
 			say("Goodbye.", true);
@@ -498,7 +509,19 @@ void main() {
 			while (qt.elapsed < 450) { wait(5); g_audio.tick_menu_audio(); }
 			break;
 		}
-		if (sel == "connect") {
+		if (sel == "offline") {
+			say("Loading offline world.", true);
+			if (g_net.start_offline(g_profile)) {
+				run_world_session();
+				if (g_net.disconnect_reason.length() > 0) g_preserve_main_speech = true;
+			} else {
+				g_audio.play_ui_cue("error.ogg", 0.9f);
+				say(g_net.disconnect_reason, true);
+				g_preserve_main_speech = true;
+			}
+			g_net.disconnect_clean();
+			g_audio.set_menu_music(true);
+		} else if (sel == "connect") {
 			string target_host = SCRIPT_COMPILED ? MAIN_SERVER_HOST : selected_connect_host;
 			if (handle_auth_flow(target_host, DEFAULT_PORT)) run_world_session();
 			g_net.disconnect_clean();
