@@ -1,0 +1,123 @@
+// A read-only probe. The cursor never moves the listener or sends a position.
+// Keep the sampled height separate from the floor below an open ledge.
+class TerrainSample {
+	double x, y, z, floor;
+	string material, feature, warning, wall;
+	bool solid = false, supported = false, roof = false, deep = false;
+	bool stairs = false, safe = false;
+	string describe(bool full = false) {
+		string line = warning != "" ? warning : material;
+		if (feature != "") line += ". " + feature;
+		if (full && supported && !solid && !stairs && abs(floor - z) >= 0.9) line += ". Floor at " + round_coord(floor);
+		if (roof) line += ". Under cover";
+		if (safe) line += ". Safe zone";
+		return line + ". X " + round_coord(x) + ", Y " + round_coord(y) + ", Z " + round_coord(z) + ".";
+	}
+	bool can_mark() { return !solid && (stairs || supported); }
+	double marker_z() { return stairs ? z : floor; }
+}
+
+TerrainSample@ probe_terrain(WorldMap@ map, double x, double y, double z, bool detail = true) {
+	TerrainSample cell;
+	cell.x = x; cell.y = y; cell.z = z;
+	if (x < 1 || y < 1 || x > map.width - 1 || y > map.height - 1 || z < map.min_z || z > map.max_z) {
+		cell.warning = "Map edge"; cell.solid = true; return cell;
+	}
+	if (map.blocked_by_wall(x, y, z, PLAYER_RADIUS, cell.wall)) {
+		cell.warning = cell.wall + " obstacle"; cell.solid = true; return cell;
+	}
+	cell.supported = map.find_support_at(x, y, z, cell.floor, cell.material, cell.deep, cell.roof);
+	cell.stairs = @map.find_stair_at(x, y, z) != null;
+	double ground = cell.stairs || !cell.supported ? z : cell.floor;
+	cell.material = cell.stairs ? "stairs" : map.surface_at(x, y, ground);
+	MapHazard@ hazard = map.find_hazard_at(x, y, ground);
+	if (@hazard != null) cell.warning = "Danger, " + hazard.label;
+	else if (!cell.stairs && !cell.supported) cell.warning = "Open air, no footing";
+	else if (!cell.stairs && z - cell.floor > 1.05) cell.warning = "Drop of " + round_coord(z - cell.floor) + " to " + cell.material;
+	else if (cell.deep) cell.warning = "Deep water";
+	cell.safe = map.is_safe_at(x, y, ground);
+	MapPortal@ gate = map.find_portal_at(x, y, ground);
+	if (@gate != null) cell.feature = gate.label + " gate";
+	if (detail) {
+		for (uint i = 0; i < map.resources.length(); i++) {
+			MapResourceSpawn@ r = map.resources[i];
+			if (get_3d_distance(x, y, ground, r.x, r.y, r.z) > 0.85) continue;
+			cell.feature += (cell.feature != "" ? ", " : "") + r.type.replace("_", " ", true);
+		}
+	}
+	return cell;
+}
+
+TerrainSample@ first_obstacle(WorldMap@ map, double x, double y, double z, int facing, int range = 5) {
+	double bx = bearing_x(double(facing)), by = bearing_y(double(facing));
+	double scale = abs(bx) > abs(by) ? abs(bx) : abs(by);
+	if (scale < 0.001) return null;
+	double h = z;
+	for (int step = 1; step <= range; step++) {
+		double tx = round_coord(x + bx * step / scale), ty = round_coord(y + by * step / scale);
+		TerrainSample@ probe = probe_terrain(map, tx, ty, h, false);
+		if (probe.warning != "") return probe;
+		if (!probe.stairs) h = probe.floor;
+	}
+	return null;
+}
+
+void play_probe(TerrainSample@ sample) {
+	string cue = "ui/sonar_ping.ogg";
+	if (sample.solid) cue = sample.wall == "wood" ? "steps/wall_bump_wood.ogg" : "steps/wall_bump_stone.ogg";
+	else if (sample.deep || sample.material == "water") cue = "survival/water_scoop.ogg";
+	else if (sample.warning != "") cue = "ui/error.ogg";
+	else if (sample.material != "" && !sample.stairs) cue = "steps/" + sample.material + "_1.ogg";
+	g_audio.play_world_sfx("world", cue, sample.x, sample.y, sample.z, 0.7f, false);
+}
+
+void run_terrain_cursor(NetClient@ nc) {
+	if (!nc.snap_received || !nc.map_loaded) { say("Waiting for the map.", true); return; }
+	int ox = round_coord(nc.my_x), oy = round_coord(nc.my_y), oz = round_coord(nc.my_z);
+	int x = ox, y = oy, z = oz;
+	string slug = nc.current_map_slug;
+	if (@nc.offline != null) nc.offline.elapsed.pause();
+	g_audio.play_ui_cue("ui/look_on.ogg", 0.6f);
+	say("Terrain cursor. Up is north. Arrows explore, Shift moves three. Page Up or Down changes height. Home centers. Space repeats. Enter marks. Escape closes.", true);
+	bool mark = false;
+	TerrainSample@ cell = probe_terrain(nc.map, x, y, z);
+	while (nc.state == CONN_READY && slug == nc.current_map_slug) {
+		wait(5); pump_menu_net(nc);
+		if (nc.state != CONN_READY || slug != nc.current_map_slug || key_pressed(KEY_ESCAPE)) break;
+		if (key_pressed(KEY_RETURN) || key_pressed(KEY_NUMPAD_ENTER)) {
+			if (!cell.can_mark()) { say("Choose a position with a floor.", true); continue; }
+			mark = true; break;
+		}
+		int jump = key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT) ? 3 : 1;
+		bool details = false;
+		if (key_repeating(KEY_UP)) y += jump;
+		else if (key_repeating(KEY_DOWN)) y -= jump;
+		else if (key_repeating(KEY_RIGHT)) x += jump;
+		else if (key_repeating(KEY_LEFT)) x -= jump;
+		else if (key_repeating(KEY_PAGEUP)) z += jump;
+		else if (key_repeating(KEY_PAGEDOWN)) z -= jump;
+		else if (key_pressed(KEY_HOME)) { x = ox; y = oy; z = oz; }
+		else if (key_pressed(KEY_SPACE)) details = true;
+		else continue;
+		int nx = clampi(clampi(x, ox - 12, ox + 12), 1, nc.map.width - 1);
+		int ny = clampi(clampi(y, oy - 12, oy + 12), 1, nc.map.height - 1);
+		int nz = clampi(clampi(z, oz - 12, oz + 12), nc.map.min_z, nc.map.max_z);
+		bool edge = x != nx || y != ny || z != nz;
+		x = nx; y = ny; z = nz;
+		@cell = probe_terrain(nc.map, x, y, z);
+		play_probe(cell);
+		string text = (edge ? "Limit. " : "") + cell.describe(details);
+		if (details) text += " " + describe_target(nc.map.zone_name_at(x, y, z), nc.my_facing, nc.my_x, nc.my_y, nc.my_z, x, y, z);
+		say(text, true);
+	}
+	if (@nc.offline != null) nc.offline.elapsed.resume();
+	g_audio.play_ui_cue("ui/look_off.ogg", 0.6f);
+	if (mark && nc.state == CONN_READY && slug == nc.current_map_slug) {
+		TrackerTarget rt;
+		rt.stable_id = "cursor";
+		rt.label = cell.feature != "" ? cell.feature : "Marker on " + cell.material;
+		rt.x = x; rt.y = y; rt.z = cell.marker_z();
+		g_tracker.set_target(nc, rt, true);
+		g_tracker.read_tracked(nc);
+	}
+}

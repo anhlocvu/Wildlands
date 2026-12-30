@@ -2,6 +2,7 @@
 // sonar echolocation, and buffer navigation practice. Escape exits at any point.
 
 #include "audio_engine.nvgt"
+#include "travel_input.nvgt"
 
 void run_interactive_tutorial(ClientProfile@ prof) {
 	if (@prof == null) return;
@@ -28,10 +29,9 @@ void run_interactive_tutorial(ClientProfile@ prof) {
 	int snap_turns_done = 0;
 	bool bufs_switched = false;
 	timer step_timer;
-	timer smooth_timer;
 	timer frame_timer;
 
-	say("Welcome to the interactive Wildlands tutorial. Step 1: Turn using Left and Right arrows to hear your compass snap. Press Escape anytime to exit.", true);
+	say(prof.key_hint("Welcome to the Wildlands tutorial. Turn twice using {turn_left} or {turn_right} and listen to your heading. Press Escape to exit."), true);
 
 	while (true) {
 		wait(5);
@@ -46,45 +46,22 @@ void run_interactive_tutorial(ClientProfile@ prof) {
 		}
 
 		bool shift = key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT);
-		if (shift) {
-			if (key_down(prof.get_bind_key("turn_left")) && smooth_timer.elapsed >= 16) {
-				smooth_timer.restart();
-				smooth_fac = turn_smooth(smooth_fac, 130.0 * dt, -1);
-				fac = round_deg(smooth_fac);
-			}
-			if (key_down(prof.get_bind_key("turn_right")) && smooth_timer.elapsed >= 16) {
-				smooth_timer.restart();
-				smooth_fac = turn_smooth(smooth_fac, 130.0 * dt, 1);
-				fac = round_deg(smooth_fac);
-			}
-		} else {
-			if (prof.key_pressed_bind("turn_left")) {
-				fac = snap_deg(fac, prof.turn_snap_deg, -1);
-				smooth_fac = double(fac);
-				g_audio.play_ui_cue("menu_move.ogg", 0.5f);
-				say(compass_name(double(fac)), true);
-				snap_turns_done++;
-			}
-			if (prof.key_pressed_bind("turn_right")) {
-				fac = snap_deg(fac, prof.turn_snap_deg, 1);
-				smooth_fac = double(fac);
-				g_audio.play_ui_cue("menu_move.ogg", 0.5f);
-				say(compass_name(double(fac)), true);
-				snap_turns_done++;
-			}
-		}
+		if (update_heading(prof, shift, dt, fac, smooth_fac)) snap_turns_done++;
 
 		// Movement on Stage >= 2
 		if (stage >= 2) {
 			double mx = 0.0, my = 0.0;
-			if (prof.key_down_bind("move_fwd") || key_down(KEY_UP)) {
+			uint mask = travel_input_mask(prof, shift, false, false);
+			if ((mask & IN_FWD) != 0) {
 				mx += bearing_x(double(fac));
 				my += bearing_y(double(fac));
 			}
-			if (prof.key_down_bind("move_back") || key_down(KEY_DOWN)) {
+			if ((mask & IN_BACK) != 0) {
 				mx -= bearing_x(double(fac));
 				my -= bearing_y(double(fac));
 			}
+			if ((mask & IN_LEFT) != 0) { mx -= bearing_x(double(fac + 90)); my -= bearing_y(double(fac + 90)); }
+			if ((mask & IN_RIGHT) != 0) { mx += bearing_x(double(fac + 90)); my += bearing_y(double(fac + 90)); }
 			double mag = sqrt(mx * mx + my * my);
 			if (mag > 0.01) {
 				mx /= mag; my /= mag;
@@ -113,21 +90,21 @@ void run_interactive_tutorial(ClientProfile@ prof) {
 		if (stage == 0 && snap_turns_done >= 2) {
 			stage = 1;
 			g_audio.play_ui_cue("multi/level_up.ogg", 0.75f);
-			say("Good! Step 2: Listen for the crackling campfire in 3D space. Hold Shift with Left or Right arrow to turn smoothly until you face it.", true);
+			say(prof.key_hint("Listen for the crackling campfire. Hold Shift with {turn_left} or {turn_right} to turn smoothly until you face it."), true);
 		} else if (stage == 1 && aim_err <= 22.0) {
 			stage = 2;
 			g_audio.play_ui_cue("multi/level_up.ogg", 0.75f);
-			say("Centered on the fire! Step 3: Hold W or Up arrow to walk forward to the fire, noticing footsteps shift from dirt to grass.", true);
+			say(prof.key_hint("You are facing the fire. Hold {move_fwd} or Up Arrow to walk towards it. Listen for the change from dirt to grass."), true);
 		} else if (stage == 2 && dist_fire <= 2.4) {
 			stage = 3;
 			g_audio.play_ui_cue("multi/level_up.ogg", 0.75f);
-			say("Nice! Step 4: Press V to send an acoustic sonar ping and detect nearby stone walls, or Equals to browse nearby tracker targets.", true);
+			say(prof.key_hint("You reached the fire. Press {sonar} for a sonar ping or {trk_next} to try the tracker."), true);
 		} else if (stage == 3 && (prof.key_pressed_bind("sonar") || prof.key_pressed_bind("trk_next") || prof.key_pressed_bind("trk_prev"))) {
 			g_audio.play_world_sfx("self", "ui/sonar_ping.ogg", 12.0, 20.0, 0.0, 0.9f, false);
 			stage = 4;
 			add_buffer(BUF_CHAT, "Tutorial Guide says: Welcome to chat buffers!");
-			add_buffer(BUF_SYSTEM, "System tip: Use comma and period to switch buffer channels.");
-			say("Sonar detected the north stone wall! Final step: Press Comma or Period to browse your message buffers.", true);
+			add_buffer(BUF_SYSTEM, prof.key_hint("Use {buf_prev} and {buf_next} to switch message channels."));
+			say(prof.key_hint("There is a stone wall to the north. Press {buf_prev} or {buf_next} to switch message channels."), true);
 		} else if (stage == 4) {
 			if (prof.key_pressed_bind("buf_prev")) { buffer_left(); bufs_switched = true; }
 			if (prof.key_pressed_bind("buf_next")) { buffer_right(); bufs_switched = true; }
@@ -144,7 +121,7 @@ void run_interactive_tutorial(ClientProfile@ prof) {
 		}
 
 		if (prof.key_pressed_bind("compass")) say("Facing " + compass_name(double(fac)), true);
-		if (prof.key_pressed_bind("repeat_spoken")) repeat_last_spoken();
+		if (prof.key_pressed_bind("repeat_spoken") || ((key_down(KEY_LCTRL) || key_down(KEY_RCTRL)) && key_pressed(KEY_R))) repeat_last_spoken();
 
 		g_audio.update_world(px, py, pz, fac, false, false, "ambience/forest_day.ogg");
 	}

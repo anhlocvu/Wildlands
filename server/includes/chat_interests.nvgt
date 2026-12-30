@@ -1,0 +1,46 @@
+// Only catalogue entries can become preferences. Each whisper has its own
+// memory, separate from the public conversation.
+const string[] drink_names_en = {"coffee", "tea", "hot chocolate"};
+const string[] genres_en = {"jazz", "metal", "rock", "pop", "hip hop", "blues", "classical music"};
+
+string interest_reply(TalkMemory@ memory, const string&in words, const string&in topic) {
+	if (topic == "recall") {
+		string reply;
+		if (memory.drink >= 0)
+			reply = ("You like " + drink_names_en[uint(memory.drink)]) + ". ";
+		if (memory.genre >= 0)
+			reply += ("You listen to " + genres_en[uint(memory.genre)]) + ".";
+		if (reply != "") return reply.trim_whitespace();
+		return "Nothing yet in this chat. What's your favourite drink?";
+	}
+	if (mentions(words, {"not", "never", "hate", "don t", "dislike"})) return "";
+	bool preference = mentions(words, {"like", "love", "prefer", "drink", "listen to", "enjoy", "usually have"});
+	if (preference || (memory.subject == "recall" || memory.subject == "coffee")) {
+		for (uint i = 0; i < drink_names_en.length(); i++) {
+			if (!mentions(words, {drink_names_en[i]})) continue;
+			bool same = memory.drink == int(i);
+			memory.drink = int(i);
+			if (same) return "I remembered that one! Anything to go with it?";
+			if (i == 0) return "Coffee it is. Black or with milk?";
+			if (i == 1) return "Tea for you, then. I've got a lemon blend for after a cold hike.";
+			return "Hot chocolate! Just the thing after a trip over the pass.";
+		}
+	}
+	if (preference || memory.subject == "music" || memory.subject == "recall") {
+		for (uint i = 0; i < genres_en.length(); i++) {
+			if (!mentions(words, {genres_en[i]}) && !(i == 1 && mentions(words, {"hardrock", "hard rock"}))) continue;
+			memory.genre = int(i);
+			string[] replies = {
+				"Jazz! Do you go for a small piano trio or a big band?",
+				"Metal with double kick drums would get the arena moving.",
+				"I like rock best live. Been to a gig lately?",
+				"With pop I'll still have the chorus in my head tomorrow.",
+				"Hip hop's great for walking. Always a beat to keep time with.",
+				"Love blues harmonica. Mine's waiting for me to practise.",
+				"Classical music sounds lovely in headphones. You can hear the strings answering each other."
+			};
+			return replies[i];
+		}
+	}
+	return "";
+}

@@ -1,7 +1,15 @@
 // Client ENet networking, handshake/auth state, chunked map assembly, 2-snapshot interpolation, and server event handlers.
 
 #include "ui_forms.nvgt"
+#include "offline.nvgt"
 #include "../../common/items.nvgt"
+
+// Use the application's active connection and login keepalive in every
+// modal editor. Standalone tools can supply their own client instead.
+void pump_menu_net(NetClient@ nc) {
+	if (@g_global_ui_pump == null && @nc != null && nc.state != CONN_IDLE) nc.pump();
+	ui_pump_tick(null);
+}
 
 const int CONN_IDLE = 0;
 const int CONN_CONNECTING = 1;
@@ -31,6 +39,7 @@ class ClientObj {
 	bool locked = false;
 	bool is_open = false;
 	string owner;
+	bool burning = true;
 	int loop_slot = -1;
 	uint64 next_beacon_ms = 0;
 }
@@ -115,6 +124,7 @@ class StaffReportEntry {
 }
 
 class NetClient {
+	OfflineGame@ offline = null;
 	network@ net = null;
 	uint64 peer_id = 0;
 	string host = "";
@@ -139,6 +149,38 @@ class NetClient {
 	// World map assembly
 	WorldMap map;
 	bool map_loaded = false;
+	// Map-local resource indices are reset by every ordered map transfer.
+	int[] harvests;
+	uint64[] replenishes;
+	timer source_clock;
+
+	uint64 source_time() {
+		return @offline == null ? source_clock.elapsed : offline.elapsed.elapsed;
+	}
+
+	void reset_sources() {
+		harvests.resize(map.resources.length());
+		replenishes.resize(map.resources.length());
+		for (uint i = 0; i < map.resources.length(); i++) {
+			harvests[i] = map.resources[i].max_charges;
+			replenishes[i] = 0;
+		}
+	}
+
+	bool depleted(uint index) const {
+		return index < harvests.length() && harvests[index] == 0;
+	}
+
+	string source_label(uint index) {
+		if (index >= map.resources.length()) return "Unknown source";
+		MapResourceSpawn@ r = map.resources[index];
+		string label = r.type.replace("_", " ", true);
+		if (r.type == "signal" || index >= harvests.length() || harvests[index] >= r.max_charges) return label;
+		if (harvests[index] > 0) return label + ", " + harvests[index] + (harvests[index] == 1 ? " harvest left" : " harvests left");
+		uint64 now = source_time();
+		if (now >= replenishes[index]) return label + ", replenishing";
+		return label + ", depleted for " + int((replenishes[index] - now + 999) / 1000) + " more seconds";
+	}
 	string expected_map_slug = "wildlands_valley";
 	string expected_map_name = "";
 	string current_map_slug = "wildlands_valley";
@@ -186,6 +228,17 @@ class NetClient {
 	bool ping_announce_pending = false;
 
 	string last_pm_sender = "";
+	int journal = 0, coins = 0, fish_caught = 0, pk_wins = 0, favours = 0;
+	uint expedition_seq = 0;
+	bool expeditions = false;
+	bool field_actions = false;
+	bool resting = false;
+	string[] chat_history, ooc_history;
+	string[] account_blocks;
+
+	bool silenced(const string&in name) const {
+		return account_blocks.find(name.lower()) >= 0 || (@profile != null && profile.is_blocked(name));
+	}
 
 	// Builder cursor sync, STW Hub & Line Manager
 	bool map_builder_active = false;
@@ -255,6 +308,7 @@ class NetClient {
 	bool motd_announced = false;
 
 	void reset_session_state() {
+		clear_message_history();
 		map_loaded = false;
 		expected_map_slug = "wildlands_valley";
 		expected_map_name = "";
@@ -284,6 +338,11 @@ class NetClient {
 		ping_rtt_ms = -1;
 		ping_announce_pending = false;
 		last_pm_sender = "";
+		chat_history.resize(0); ooc_history.resize(0); account_blocks.resize(0);
+		expeditions = false;
+		field_actions = false;
+		resting = false;
+		journal = 0; coins = 0; fish_caught = 0; pk_wins = 0; favours = 0; expedition_seq = 0;
 		map_builder_active = false;
 		bm_noclip = false;
 		b_mark_set = false;
@@ -321,12 +380,48 @@ class NetClient {
 		objs.resize(0);
 	}
 
-	bool start_connect(const string&in target_host, uint16 target_port, ClientProfile@ prof, uint timeout_ms = 5000) {
+	bool start_offline(ClientProfile@ prof) {
+		disconnect_clean();
+		reset_session_state();
+		@profile = @prof;
+		host = "";
+		port = 0;
+		OfflineGame game;
+		string err;
+		if (!game.open(prof.app_dir(), err, prof.offline_name)) {
+			disconnect_reason = "Cannot start offline game. " + err;
+			state = CONN_DISCONNECTED;
+			return false;
+		}
+		@offline = @game;
+		apply_offline_settings(prof);
+		peer_id = game.player.peer_id;
+		state = CONN_WAIT_WELCOME;
+		pump();
+		if (state == CONN_READY && map_loaded) return true;
+		if (disconnect_reason.length() == 0) disconnect_reason = "Could not load the offline map.";
+		disconnect_clean();
+		return false;
+	}
+
+	void apply_offline_settings(ClientProfile@ prof) {
+		if (@offline == null) return;
+		@offline.ctx.local_key_hint = RenderLocalHint(prof.key_hint);
+		offline.ctx.talk_level = prof.bot_talk;
+		offline.ctx.bot_skill = prof.bot_skill;
+	}
+
+	bool start_connect(const string&in target_host, uint16 target_port, ClientProfile@ prof, uint timeout_ms = 5000, bool remember_server = false) {
 		disconnect_clean();
 		reset_session_state();
 		@profile = @prof;
 		host = target_host.trim_whitespace();
 		port = target_port;
+		if (host.length() == 0 || host.lower() == "wildlands.example.com") {
+			disconnect_reason = "No public server is configured. Choose Play Offline or enter a server address.";
+			state = CONN_DISCONNECTED;
+			return false;
+		}
 
 		@net = network();
 		net.receive_timeout_event = true;
@@ -354,10 +449,34 @@ class NetClient {
 			disconnect_clean();
 			return false;
 		}
-		return state == CONN_WAIT_AUTH || state == CONN_READY;
+		if (state != CONN_WAIT_AUTH && state != CONN_READY) return false;
+		// Remember only an explicitly chosen address that answered the game handshake.
+		if (remember_server && @profile != null) {
+			profile.custom_host = host;
+			profile.custom_port = port;
+			if (!profile.save_settings()) say("Connected, but could not save the server address.", true);
+		}
+		return true;
 	}
 
-	void disconnect_clean() {
+	bool save_offline(bool announce = true) {
+		if (@offline == null) return false;
+		string err;
+		bool saved = offline.save(err);
+		if (!saved || announce) {
+			string msg = saved ? "Offline game saved." : "Could not save your offline game. " + err;
+			add_buffer(BUF_SYSTEM, msg);
+			g_audio.play_ui_cue(saved ? "ui/confirm.ogg" : "ui/error.ogg", 0.7f);
+			say(msg, true);
+		}
+		return saved;
+	}
+
+	void disconnect_clean(bool already_saved = false) {
+		if (@offline != null) {
+			if (!already_saved && !save_offline(false)) disconnect_reason = "Could not save your offline game.";
+			@offline = null;
+		}
 		if (@net != null) {
 			if (peer_id != 0) {
 				net.disconnect_peer_softly(peer_id);
@@ -372,6 +491,7 @@ class NetClient {
 	}
 
 	void send_control(const string&in msg) {
+		if (@offline != null) { offline.send(CH_CONTROL, msg); return; }
 		if (@net != null && peer_id != 0) {
 			net.send(peer_id, msg, CH_CONTROL, true);
 			net.flush();
@@ -379,6 +499,7 @@ class NetClient {
 	}
 
 	void send_chat_pkt(const string&in msg) {
+		if (@offline != null) { offline.send(CH_CHAT, msg); return; }
 		if (@net != null && peer_id != 0) {
 			net.send(peer_id, msg, CH_CHAT, true);
 			net.flush();
@@ -386,9 +507,10 @@ class NetClient {
 	}
 
 	void send_input(uint mask, int facing) {
-		if (@net != null && peer_id != 0 && state == CONN_READY) {
-			net.send(peer_id, "INPUT|" + mask + "|" + wrap_deg(facing), CH_INPUT, false);
-		}
+		if (peer_id == 0 || state != CONN_READY) return;
+		string msg = "INPUT|" + mask + "|" + wrap_deg(facing);
+		if (@offline != null) offline.send(CH_INPUT, msg);
+		else if (@net != null) net.send(peer_id, msg, CH_INPUT, false);
 	}
 
 	bool ensure_auth_connection(uint timeout_ms = 5000) {
@@ -491,10 +613,10 @@ class NetClient {
 	}
 
 	void attach_obj_sound(ClientObj@ o) {
-		if (o.type == "campfire") {
-			if (o.loop_slot >= 0) g_audio.pool.destroy_sound(o.loop_slot);
+		if (o.type == "campfire" && o.burning) {
+			if (o.loop_slot >= 0) return;
 			o.loop_slot = g_audio.play_world_sfx("ambience", "survival/campfire_loop.ogg", o.x, o.y, o.z, 0.70f, true, true, true);
-		} else if (o.type != "campfire" && o.loop_slot >= 0) {
+		} else if (o.loop_slot >= 0) {
 			g_audio.pool.destroy_sound(o.loop_slot);
 			o.loop_slot = -1;
 		}
@@ -511,8 +633,15 @@ class NetClient {
 	}
 
 	void pump() {
-		if (@net == null) return;
-		while (true) {
+		if (@offline != null) {
+			offline.pump();
+			for (uint i = 0; i < offline.ctx.replies.length(); i++) {
+				LocalPacket@ reply = offline.ctx.replies[i];
+				handle_packet(reply.channel, reply.message);
+			}
+			offline.ctx.replies.resize(0);
+		} else if (@net == null) return;
+		while (@net != null) {
 			const network_event@ ev = net.request(0);
 			if (@ev == null || ev.type == event_none) break;
 
@@ -553,6 +682,8 @@ class NetClient {
 			uint buf_ch = uint(safe_int(field(p, 1, "" + MBUF_GAME), 0, int(BUF_COUNT - 1), int(MBUF_GAME)));
 			bool intr = field(p, 2, "0") == "1";
 			string txt = wire_unescape(field(p, 3, ""));
+			string hint = wire_unescape(field(p, 4, ""));
+			if (@profile != null && hint != "") txt += " " + profile.key_hint(hint);
 			if (txt.length() > 0) {
 				if (txt == "Entered Audio Map Builder mode.") map_builder_active = true;
 				else if (txt == "Exited Map Builder mode.") map_builder_active = false;
@@ -572,7 +703,9 @@ class NetClient {
 			double sz = safe_double(field(p, 5, "0"), -500.0, 500.0, my_z);
 			float vol = float(safe_double(field(p, 6, "1.0"), 0.0, 1.5, 1.0));
 			bool occ = field(p, 7, "1") == "1";
-			if (rel.length() > 0) g_audio.play_world_sfx(layer, rel, sx, sy, sz, clampf(vol, 0.0f, 1.0f), occ);
+			if (rel == "") return;
+			if (layer == "self") g_audio.play_ui_cue(rel, vol);
+			else g_audio.play_world_sfx(layer, rel, sx, sy, sz, clampf(vol, 0.0f, 1.0f), occ);
 			return;
 		}
 
@@ -584,7 +717,7 @@ class NetClient {
 			if (rtag == "-") rtag = "";
 			else rtag += " ";
 
-			if (scope != "pm_out" && @profile != null && profile.is_blocked(sender)) return;
+			if (scope != "pm_out" && silenced(sender)) return;
 
 			string formatted;
 			uint buf_ch = BUF_CHAT;
@@ -598,6 +731,10 @@ class NetClient {
 				buf_ch = BUF_PM;
 				cue = "ui/msg_pm.ogg";
 				formatted = "PM to " + sender + ": " + text;
+			} else if (scope == "ooc") {
+				buf_ch = BUF_OOC;
+				cue = "ui/msg_ooc.ogg";
+				formatted = "OOC, " + rtag + sender + ", " + text;
 			} else if (scope == "local") {
 				formatted = rtag + sender + " nearby says: " + text;
 			} else if (scope == "emote") {
@@ -630,10 +767,34 @@ class NetClient {
 	}
 
 	void handle_control(const string&in op, string[]@ p) {
+		if (op == "EXP_STATE") {
+			journal = safe_int(field(p, 1, "0"), 0, 8191, 0);
+			coins = safe_int(field(p, 2, "0"), 0, 1000000, 0);
+			fish_caught = safe_int(field(p, 3, "0"), 0, 1000000, 0);
+			pk_wins = safe_int(field(p, 4, "0"), 0, 1000000, 0);
+			favours = safe_int(field(p, 5, "0"), 0, 255, 0);
+			expedition_seq++;
+			return;
+		}
+		if (op == "FACE") {
+			my_facing = safe_int(field(p, 1, "0"), 0, 359, 0);
+			smooth_facing = my_facing;
+			return;
+		}
+		if (op == "BLOCKS" && field_actions) {
+			account_blocks = parse_csv_lower(field(p, 1, ""));
+			return;
+		}
+		if (op == "REST" && field_actions) {
+			resting = field(p, 1, "0") == "1";
+			return;
+		}
 		if (op == "WELCOME") {
 			server_name = wire_unescape(field(p, 2, GAME_NAME));
 			motd = wire_unescape(field(p, 3, ""));
 			guests_allowed = field(p, 4, "0") == "1";
+			expeditions = field(p, 5, "") == "expeditions";
+			field_actions = field(p, 6, "") == "field";
 			state = CONN_WAIT_AUTH;
 			return;
 		}
@@ -753,6 +914,7 @@ class NetClient {
 						current_map_slug = expected_map_slug;
 						current_map_name = map.name.length() > 0 ? map.name : expected_map_name;
 						map_loaded = true;
+						reset_sources();
 						sync_client_occluders();
 						g_audio.set_map(map);
 					} else {
@@ -760,6 +922,17 @@ class NetClient {
 					}
 				}
 			}
+			return;
+		}
+		if (op == "SOURCE") {
+			if (!map_loaded || wire_unescape(field(p, 1, "")) != current_map_slug || harvests.length() == 0) return;
+			int index = safe_int(field(p, 2, ""), 0, int(harvests.length()) - 1, -1);
+			if (index < 0 || uint(index) >= map.resources.length()) return;
+			uint i = uint(index);
+			int count = safe_int(field(p, 3, ""), 0, map.resources[i].max_charges, -1);
+			if (count < 0) return;
+			harvests[i] = count;
+			replenishes[i] = count == 0 ? source_time() + uint64(safe_int(field(p, 4, ""), 0, 3601000, 0)) : 0;
 			return;
 		}
 		if (op == "MAP_OBJ") {
@@ -796,7 +969,8 @@ class NetClient {
 			o.locked = field(p, 10, "0") == "1";
 			o.is_open = field(p, 11, "0") == "1";
 			o.owner = wire_unescape(field(p, 12, ""));
-			if (o.loop_slot < 0) attach_obj_sound(o);
+			o.burning = field(p, 13, "1") != "0";
+			attach_obj_sound(o);
 			sync_client_occluders();
 			return;
 		}
@@ -1322,6 +1496,14 @@ class NetClient {
 		if (beacon_timer.elapsed >= 5000) {
 			beacon_timer.restart();
 			if (@profile == null || profile.beacons_enabled) {
+				if (map_loaded) {
+					for (uint i = 0; i < map.emitters.length(); i++) {
+						MapEmitter@ em = map.emitters[i];
+						if (!pulsed_emitter(em)) continue;
+						float gain = emitter_gain(em, my_x, my_y, my_z);
+						if (gain > 0) g_audio.play_world_sfx("world", em.sound_file, em.x, em.y, em.z, gain, true);
+					}
+				}
 				for (uint i = 0; i < objs.length(); i++) {
 					if (objs[i].type == "beacon") {
 						double d = get_3d_distance(my_x, my_y, my_z, objs[i].x, objs[i].y, objs[i].z);

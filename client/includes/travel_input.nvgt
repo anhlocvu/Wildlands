@@ -1,0 +1,51 @@
+// The audio tutorial, training and the world share a movement model. No bindings
+// are written to the server. It receives ordinary headings and input masks.
+bool manual_turn_held(ClientProfile@ p, bool shift) {
+	return p.key_down_bind("turn_left") || p.key_down_bind("turn_right") ||
+		(p.arrow_layout && shift && (p.key_down_bind("step_left") || p.key_down_bind("step_right") ||
+			p.key_down_bind("move_back") || key_down(KEY_DOWN)));
+}
+
+bool update_heading(ClientProfile@ p, bool shift, double dt, int&inout bearing, double&inout precise) {
+	int turn = 0;
+	if (!shift) {
+		if (p.key_pressed_bind("turn_left")) turn = -1;
+		if (p.key_pressed_bind("turn_right")) turn = 1;
+	} else if (p.arrow_layout) {
+		if (p.key_pressed_bind("step_left")) turn = -1;
+		if (p.key_pressed_bind("step_right")) turn = 1;
+		if (p.key_pressed_bind("move_back") || key_pressed(KEY_DOWN)) turn = 2;
+	}
+	if (turn != 0) {
+		bearing = turn == 2 ? (bearing + 180) % 360 : snap_deg(bearing, p.turn_snap_deg, turn);
+		precise = double(bearing);
+		g_audio.play_ui_cue("menu_move.ogg", 0.45f);
+		say(compass_name(precise), true);
+		return true;
+	}
+	if (shift) {
+		precise = turn_by_keys(precise, dt, p.key_down_bind("turn_left"), p.key_down_bind("turn_right"));
+		bearing = round_deg(precise);
+	}
+	return false;
+}
+
+uint travel_input_mask(ClientProfile@ p, bool shift, bool ctrl, bool alt) {
+	if (alt) return 0;
+	bool shared = p.get_bind_key("use_hand") == p.get_bind_key("jump");
+	bool jump = p.key_down_bind("jump") && (shared ? (ctrl || shift) : !ctrl);
+	if (ctrl && !jump) return 0;
+	uint mask = 0;
+	if (p.key_down_bind("move_fwd") || key_down(KEY_UP)) mask |= IN_FWD;
+	if (!shift || !p.arrow_layout) {
+		if (p.key_down_bind("move_back") || key_down(KEY_DOWN)) mask |= IN_BACK;
+		if (p.key_down_bind("step_left")) mask |= IN_LEFT;
+		if (p.key_down_bind("step_right")) mask |= IN_RIGHT;
+	}
+	if (shift && (mask & (IN_FWD | IN_BACK | IN_LEFT | IN_RIGHT)) != 0) mask |= IN_SPRINT;
+	if (jump) mask |= IN_JUMP;
+	if (p.key_down_bind("block")) mask |= IN_BLOCK;
+	if (p.key_down_bind("climb_up")) mask |= IN_CLIMB_UP;
+	if (p.key_down_bind("climb_down")) mask |= IN_CLIMB_DOWN;
+	return mask;
+}

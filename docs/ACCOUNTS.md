@@ -34,3 +34,11 @@
   - Nobody moderates sideways or upwards (`actor.rank > target.rank` strictly enforced).
   - `Developer` rank CANNOT be granted via network commands; it requires the account to appear in server-owned `data/devs.txt` AND pass server verification.
 - **Guest Mode**: Disabled by default (`ALLOW_GUESTS = false`); enabled only when operator passes `--allow-guests` or `--test-mode` (logged loudly at startup).
+
+## 5. Expedition and offline progress
+
+The V3 account record appends four optional fields after the active hand. They hold journal flags, coins, successful catches and PK wins. Older saves default to empty progress and twelve coins. Offline records have an additional local state field for vitals, facing, remaining fracture time, world time and weather, companion and survivor delivery flags. A player who leaves the game during a PK round reopens at camp.
+
+The default character Player uses the existing `offline` folder. A named character has its own `offline-<name>` folder. The character menu discovers existing saves and checks for bot names and duplicates. The profile stores the most recently selected character. Switching sessions clears the previous message history.
+
+`Play Offline` keeps the save in the profile's `offline` directory and never uses an online wallet slot. Ctrl+S forces a save. Failed automatic writes produce a warning, and a failed save on exit offers a return to the game for a retry. The in-memory chat preferences and quiz state are discarded at the end of the session.

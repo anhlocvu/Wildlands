@@ -15,6 +15,7 @@ W|Bastion West Wall|20.00|46.00|21.00|56.00|20.00|24.00|stone|1
 W|Bastion East Wall|33.00|46.00|34.00|56.00|20.00|24.00|stone|1
 D|Return to Wildlands Valley|19.00|6.00|22.00|9.00|0.00|3.00|wildlands_valley|61.50|58.00|0.00|180|0|world/portal_travel.ogg
 H|Spire Flame Brazier|30.00|48.00|32.00|50.00|20.00|22.00|12|1200|world/hazard_hit.ogg
+D|Frostline sky bridge|23|32|26|34|20|23|frostline_pass|38|80|8|90|0|world/portal_travel.ogg
 R|iron_vein|20.00|30.00|-10.00|6|60
 R|herb_patch|26.00|50.00|20.00|4|45
 A|Citadel Portal Hum|world/portal_travel.ogg|20.50|7.50|1.00|18|0.55

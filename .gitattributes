@@ -1,0 +1,11 @@
+client/banks/*.dat binary
+*.exe binary
+*.ogg binary
+
+# A downloaded game starts with its own data. Do not distribute sample
+# account records, logs, developer access lists or the source audio cache.
+server/data/*.dat* export-ignore
+server/data/devs.txt export-ignore
+server/logs export-ignore
+server/maps/*.bak export-ignore
+tools/_audio_cache export-ignore

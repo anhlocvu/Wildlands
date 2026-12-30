@@ -1,7 +1,8 @@
 // Client acoustic sonar echolocation sweep and vitals/coords HUD readouts.
-// Legacy T-scanner retired; STW-style tracking lives in tracker.nvgt.
+// Use the same grid and terrain probes as the exploration cursor.
 
 #include "tracker.nvgt"
+#include "terrain.nvgt"
 
 void trigger_sonar_sweep(NetClient@ nc) {
 	if (!nc.snap_received) return;
@@ -13,29 +14,18 @@ void trigger_sonar_sweep(NetClient@ nc) {
 		played++;
 	}
 
-	double bx = bearing_x(double(nc.my_facing));
-	double by = bearing_y(double(nc.my_facing));
-	string wall_mat;
-	bool blocked_ahead = false;
-	double hit_dist = 0.0;
-	for (int s = 1; s <= 5; s++) {
-		double tx = nc.my_x + bx * double(s);
-		double ty = nc.my_y + by * double(s);
-		if (nc.map_loaded && nc.map.blocked_by_wall(tx, ty, nc.my_z, PLAYER_RADIUS, wall_mat)) {
-			blocked_ahead = true;
-			hit_dist = double(s);
-			g_audio.play_world_sfx("world", wall_mat == "stone" ? "steps/wall_bump_stone.ogg" : "steps/wall_bump_wood.ogg", tx, ty, nc.my_z, 0.65f, false);
-			break;
-		}
-	}
-	if (blocked_ahead) {
-		say(wall_mat + " obstacle " + int(hit_dist) + " steps ahead.", true);
+	TerrainSample@ block = nc.map_loaded ? first_obstacle(nc.map, nc.my_x, nc.my_y, nc.my_z, nc.my_facing) : null;
+	if (@block != null) {
+		play_probe(block);
+		int dx = abs(round_coord(block.x - nc.my_x)), dy = abs(round_coord(block.y - nc.my_y));
+		int steps = dx > dy ? dx : dy;
+		say(block.warning + ", " + steps + (steps == 1 ? " step ahead." : " steps ahead."), true);
 	} else if (played > 0) {
 		TrackerTarget@ near = list[0];
 		say("Path clear ahead. Nearest: " + describe_target(near.label, double(nc.my_facing), nc.my_x, nc.my_y, nc.my_z, near.x, near.y, near.z), true);
 	} else {
 		g_audio.play_ui_cue("ui/sonar_ping.ogg", 0.55f);
-		say("Open ground all around.", true);
+		say("No obstacle detected in the next five steps.", true);
 	}
 }
 
@@ -44,9 +34,30 @@ void speak_vitals_hud(NetClient@ nc) {
 	string weather = nc.is_raining ? "raining" : "clear skies";
 	string tod = nc.is_night ? "nighttime" : "daylight";
 	string frac = nc.my_fractured ? " Fractured leg." : "";
-	say("Health " + nc.my_hp + ", hunger " + nc.my_hunger + ", thirst " + nc.my_thirst
+	say("Health " + nc.my_hp + ", food " + nc.my_hunger + ", hydration " + nc.my_thirst
 		+ ", stamina " + nc.my_stamina + ", warmth " + nc.my_warmth
-		+ "." + frac + " " + tod + ", " + weather + ".", true);
+		+ "." + frac + (nc.resting ? " Resting." : "") + " " + tod + ", " + weather + ".", true);
+}
+
+void speak_quick_status(NetClient@ nc, const string&in id) {
+	if (!nc.snap_received) { say("Waiting for world state.", true); return; }
+	if (id == "health") say("Health " + nc.my_hp + " percent." + (nc.my_fractured ? " Fractured leg." : ""), true);
+	if (id == "hydration") say("Hydration " + nc.my_thirst + " percent." + (nc.my_thirst <= 25 ? " Drink soon." : ""), true);
+	if (id == "food") say("Food " + nc.my_hunger + " percent." + (nc.my_hunger <= 25 ? " Eat soon." : ""), true);
+	if (id == "warmth") say("Warmth " + nc.my_warmth + " percent." + (nc.my_warmth <= 25 ? " Find shelter or a fire." : ""), true);
+	if (id == "energy") say("Energy " + nc.my_stamina + " percent." + (nc.resting ? " Resting." : ""), true);
+}
+
+void check_status_keys(NetClient@ nc, ClientProfile@ p, bool shift) {
+	if (p.key_pressed_bind("vitals")) {
+		if (p.arrow_layout && !shift) speak_quick_status(nc, "health");
+		else speak_vitals_hud(nc);
+	}
+	if (!p.arrow_layout) return;
+	if (p.key_pressed_bind("food")) speak_quick_status(nc, "food");
+	if (p.key_pressed_bind("hydration")) speak_quick_status(nc, "hydration");
+	if (p.key_pressed_bind("energy")) speak_quick_status(nc, "energy");
+	if (p.key_pressed_bind("warmth")) speak_quick_status(nc, "warmth");
 }
 
 void speak_coords_hud(NetClient@ nc) {

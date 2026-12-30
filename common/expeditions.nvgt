@@ -1,0 +1,76 @@
+// Playable destinations, outpost prices and field journal objectives.
+// Server and client share the catalogue. Only the server grants progress.
+#include "items.nvgt"
+#include "favours.nvgt"
+
+const int PK_LIMIT = 5;
+const uint64 PK_DURATION = 240000;
+const uint64 PK_PROTECTION = 4000;
+
+const string[] arena_ids = {"breakwater_ring", "echo_foundry", "dune_watch"};
+const string[] arena_names = {"Breakwater Ring", "Echo Foundry", "Dune Watch"};
+const string[] arena_hints = {
+	"Short lanes, timber walkways and shallow water. Listen for metal in the centre.",
+	"Close quarters with two stone tunnels. The carpeted control room has a central pillar.",
+	"Long sight lines. Gravel runs north and south, dirt runs east and west. Try a bow."
+};
+const string[] outpost_ids = {"wildlands_valley", "saltwind_harbour", "lantern_marsh", "frostline_pass", "cinder_vault", "sunscar_basin", "skywatch_citadel"};
+const string[] outpost_names = {"Wildlands Valley", "Saltwind Harbour", "Lantern Marsh", "Frostline Pass", "Cinder Vault", "Sunscar Basin", "Skywatch Citadel"};
+const string[] outpost_hints = {
+	"Stream south of the hearth. Gather driftwood and reeds to make a fishing rod.",
+	"Walk east to the pier for shells. Climb the lighthouse stairs in the northeast.",
+	"Follow the wooden walkway east to the hut. Watch for boars in the southern mud.",
+	"Cold even during the day. Follow the north ramp onto the high snowbridge.",
+	"Ore, crystals and cave wolves. Use the metal ramp to the east to reach the crane.",
+	"Carry water. Look for fruit by the eastern oasis and a temple to the north.",
+	"Climb the spiral stairs for the sky bridge or descend to the iron vein in the vault."
+};
+const string[] signal_hints = {
+	"Saltwind Harbour. Climb the lighthouse stairs at 67, 55. The lamp is at 70, 62, height 12.",
+	"Lantern Marsh. Take the east walkway, then turn north for the herbalist hut at 70, 43.",
+	"Frostline Pass. Walk north up the ramp at 41, 46 to the radio mast at 41, 84, height 8.",
+	"Cinder Vault. Follow the ramp east from 51, 20. The crane is at 68, 23, height 5.",
+	"Sunscar Basin. Use the south opening in the temple. Go around the tomb to 43, 72."
+};
+
+bool is_pk_map(const string&in slug) {
+	return arena_ids.find(slug) >= 0;
+}
+
+const string[] trade_ids = {"berries", "water_flask_full", "wood", "stone", "reeds", "herbs", "raw_fish", "cooked_fish", "smoked_meat", "shell", "crystal", "iron_ore", "hide", "bandage", "arrow", "fishing_rod", "winter_coat", "iron_sword"};
+const int[] trade_prices = {3, 5, 2, 2, 2, 4, 6, 11, 12, 8, 15, 7, 9, 14, 2, 12, 40, 56};
+const int JOURNAL_SIGNAL_MASK = 31;
+const int TASK_ROD = 32;
+const int TASK_FISH = 64;
+const int TASK_COOK = 128;
+const int TASK_BUILD = 256;
+const int TASK_HUNT = 512;
+const int TASK_TRADE = 1024;
+const int TASK_ARENA = 2048;
+const int TASK_RELAY = 4096;
+const string[] task_names = {
+	"Lighthouse", "Marsh lantern", "Radio mast", "Ore crane", "Temple mirror",
+	"Make a fishing rod", "Land a fish", "Cook a meal at a fire", "Build a shelter or structure",
+	"Hunt a wild animal", "Sell something at an outpost", "Win a PK round", "Restore the five signals"
+};
+const string[] task_hints = {
+	"Craft a fishing rod with two wood and two reeds. Find both by the valley stream.",
+	"Hold the rod by water. Press {use_hand} to cast. At the bite cue press {use_hand} again.",
+	"Stand near the settlement hearth. Craft cooked fish, meat or stew.",
+	"Make a kit using {craft} and place it with {build}. Campfires take four wood and two stone.",
+	"Leave the safe zone and hunt with {attack}. Turn towards your target before striking.",
+	"Open the outpost market in a safe area and sell a spare resource.",
+	"Join a PK arena from the expedition menu. First to five wins.",
+	"Use {interact} at each of the five signal stations in any order."
+};
+
+int count_signals(int flags) {
+	int count = 0;
+	for (uint i = 0; i < 5; i++) if ((flags & (1 << i)) != 0) count++;
+	return count;
+}
+
+string task_hint(int index) {
+	if (index < 0 || index >= int(task_names.length())) return "";
+	return index < 5 ? signal_hints[uint(index)] : task_hints[uint(index - 5)];
+}

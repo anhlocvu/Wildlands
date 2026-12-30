@@ -1,0 +1,158 @@
+// Short-lived actions live in the authoritative session in both modes.
+// Inventory requests use item IDs. Slot numbers can change while a menu is open.
+void end_rest(ServerCtx@ ctx, PlayerSession@ ps) {
+	if (!ps.resting) return;
+	ps.resting = false;
+	ctx.send_control(ps, "REST|0");
+	ctx.send_sfx_to(ps, "self", "survival/stand.ogg", ps.x, ps.y, ps.z, 0.6);
+}
+
+void toggle_rest(ServerCtx@ ctx, PlayerSession@ ps, uint64 now) {
+	if (ps.resting) {
+		end_rest(ctx, ps);
+		ctx.send_speech(ps, MBUF_GAME, false, "Standing.");
+		return;
+	}
+	if (ps.last_stance_ms > 0 && now < ps.last_stance_ms + 650) return;
+	ps.last_stance_ms = now;
+	MapInstance@ mi = ctx.player_map(ps);
+	if (@mi == null || !ps.on_ground || (ps.input_mask & ~IN_SPRINT) != 0 ||
+		mi.map.surface_at(ps.x, ps.y, ps.z) == "water" || ps.fish_bite != 0) {
+		ctx.send_speech(ps, MBUF_GAME, false, "Stand still on dry ground and finish fishing first.");
+		return;
+	}
+	if (ps.duel_opponent != "" || @ps.arena != null || is_pk_map(ps.current_map) ||
+		(ps.last_hurt > 0 && now < ps.last_hurt + 6000) || (ps.last_attack_ms > 0 && now < ps.last_attack_ms + 2500)) {
+		ctx.send_speech(ps, MBUF_GAME, false, "Wait until you are clear of combat to rest.");
+		return;
+	}
+	ps.resting = true;
+	ctx.send_control(ps, "REST|1");
+	ctx.send_sfx_to(ps, "self", "survival/rest.ogg", ps.x, ps.y, ps.z, 0.7);
+	bool mat = ps.count_item("reed_mat") > 0;
+	double sz; string ss; bool dw; bool roof = false;
+	mi.map.find_support_at(ps.x, ps.y, ps.z, sz, ss, dw, roof);
+	string hint = " Rest under cover, in safety or beside a fire to regain health.";
+	if (roof || mi.map.is_safe_at(ps.x, ps.y, ps.z) || world_near_emitter_campfire(ctx, mi, ps.x, ps.y, ps.z))
+		hint = ps.hunger > 25 && ps.thirst > 25 && ps.warmth > 25 ? " Sheltered. Recovering." : " Eat, drink and stay warm to recover.";
+	ctx.send_speech(ps, MBUF_GAME, false, (mat ? "Resting on a reed mat." : "Resting.") + hint + " Move to stand.");
+}
+
+void handle_gear(ServerCtx@ ctx, PlayerSession@ ps, const string&in op, const string&in id, uint64 now) {
+	ps.reconcile_hands();
+	if (op == "swap" || op == "stow" || op == "unequip") {
+		if (op == "swap") {
+			string former = ps.left_hand_id;
+			ps.left_hand_id = ps.right_hand_id;
+			ps.right_hand_id = former;
+			if (ps.active_hand != 0) ps.active_hand = 3 - ps.active_hand;
+		} else if (op == "stow") {
+			ps.left_hand_id = "";
+			ps.right_hand_id = "";
+			ps.active_hand = 0;
+		} else ps.equipped_armor_id = "";
+		ctx.send_inv(ps);
+		ctx.send_speech(ps, MBUF_GAME, false, op == "swap" ? "Hands swapped." : (op == "unequip" ? "Armor removed." : "Both hands empty."));
+		return;
+	}
+	if (op != "left" && op != "right" && op != "equip" && op != "use") return;
+	ItemDef@ def = find_item(id);
+	if (@def == null || ps.count_item(id) < 1) {
+		ctx.send_speech(ps, MBUF_GAME, true, "That item is no longer in your pack.");
+		return;
+	}
+	if (op == "left" || op == "right") {
+		for (uint i = 0; i < ps.inv.length(); i++) {
+			if (ps.inv[i].id != id) continue;
+			world_handle_assign_hand(ctx, ps, op, int(i));
+			return;
+		}
+		return;
+	}
+	int hand = ps.active_hand == 2 ? 2 : 1;
+	if (ps.hand_item_id(hand) != id) {
+		if (ps.hand_item_id(3 - hand) == id) hand = 3 - hand;
+		else if (ps.left_hand_id == "") hand = 1;
+		else if (ps.right_hand_id == "") hand = 2;
+	}
+	if (!ps.assign_hand(hand, id)) return;
+	ps.active_hand = hand;
+	ctx.send_inv(ps);
+	ctx.send_sfx_to(ps, "self", "hands/" + id + ".ogg", ps.x, ps.y, ps.z, 0.7);
+	if (op == "equip") ctx.send_speech(ps, MBUF_GAME, false, def.name + (hand == 1 ? ", left hand." : ", right hand."));
+	else if (def.category == "kit") builder_place_structure(ctx, ps, def.build_type != "" ? def.build_type : id);
+	else world_handle_use_item(ctx, ps, now);
+}
+
+// A named interaction must never fall back to another object or a portal.
+void field_interact(ServerCtx@ ctx, PlayerSession@ ps, const string&in slug, const string&in pick, uint64 now) {
+	MapInstance@ mi = ctx.player_map(ps);
+	if (@mi == null || slug != mi.slug || slug != ps.current_map || pick == "") {
+		ctx.send_speech(ps, MBUF_GAME, true, "Your surroundings changed. Look again.");
+		return;
+	}
+	if (pick.starts_with("portal:")) {
+		MapPortal@ gate = mi.map.find_portal_at(ps.x, ps.y, ps.z);
+		for (uint i = 0; i < mi.map.portals.length(); i++) {
+			if (pick == "portal:" + i && @gate == @mi.map.portals[i]) {
+				end_rest(ctx, ps);
+				world_handle_gather(ctx, ps, now, "portal");
+				return;
+			}
+		}
+		ctx.send_speech(ps, MBUF_GAME, false, "You are no longer at that gate.");
+		return;
+	}
+	if (pick == "drink" || pick == "fill" || pick.find("drop:") == 0 || pick.find("res:") == 0) {
+		end_rest(ctx, ps);
+		world_handle_gather(ctx, ps, now, pick);
+		return;
+	}
+	for (uint i = 0; i < ctx.structures.length(); i++) {
+		WorldStructure@ st = ctx.structures[i];
+		bool fuel = pick == "fuel:" + st.id;
+		if ((!fuel && pick != "obj:" + st.id) || !ctx.struct_on_map(st, mi)) continue;
+		if (get_3d_distance(ps.x, ps.y, ps.z, st.x, st.y, st.z) > 2.7) break;
+		// Closed doors and walls have their own collision volume.
+		if (st.type != "wood_door" && st.type != "wood_wall" &&
+			mi.map.segment_occluded(ps.x, ps.y, ps.z + 1, st.x, st.y, st.z + 0.6)) break;
+		if (!fuel) { builder_interact(ctx, ps, st); return; }
+		if (st.type != "campfire") break;
+		if (st.fuel_sec > 720) {
+			ctx.send_speech(ps, MBUF_GAME, false, "The fire has enough wood. " + st.fuel_sec + " seconds left.");
+			return;
+		}
+		if (ps.count_item("wood") < 1) {
+			ctx.send_speech(ps, MBUF_GAME, false, "One wood needed.");
+			return;
+		}
+		ps.remove_item("wood", 1);
+		st.fuel_sec = clampi(st.fuel_sec + 240, 240, 960);
+		ctx.objects_dirty = true;
+		ctx.broadcast_obj("upd", st);
+		ctx.broadcast_sfx_3d(mi.slug, "world", "survival/campfire_ignite.ogg", st.x, st.y, st.z, 0.8, 18);
+		ctx.send_inv(ps);
+		ctx.send_speech(ps, MBUF_GAME, false, "Added one wood. " + st.fuel_sec + " seconds of fire.");
+		return;
+	}
+	ctx.send_speech(ps, MBUF_GAME, false, "Out of reach. Look again.");
+}
+
+void field_gesture(ServerCtx@ ctx, PlayerSession@ ps, const string&in id, uint64 now, int64 epoch) {
+	string[] ids = {"clap", "whistle", "laugh", "yawn"};
+	string[] phrases = {"claps twice.", "whistles.", "laughs.", "yawns."};
+	int idx = ids.find(id);
+	if (idx < 0 || (ps.last_gesture_ms != 0 && now < ps.last_gesture_ms + 2500)) return;
+	if (@ps.account != null && ps.account.muted_until > epoch) {
+		ctx.send_speech(ps, MBUF_SOCIAL, false, "Gestures are unavailable while muted.");
+		return;
+	}
+	ps.last_gesture_ms = now;
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ to = ctx.sessions[i];
+		if (!to.authed || to.peer_id == 0 || to.current_map != ps.current_map || player_is_blocking(to, ps.name.lower())) continue;
+		if (get_3d_distance(ps.x, ps.y, ps.z, to.x, to.y, to.z) > 16.0) continue;
+		chat_send_msg(ctx, to, "emote", ps.name, ps.rank, phrases[uint(idx)]);
+		ctx.send_sfx_to(to, @to == @ps ? "self" : "actors", "gestures/" + id + ".ogg", ps.x, ps.y, ps.z, 0.75);
+	}
+}

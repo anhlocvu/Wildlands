@@ -1,0 +1,21 @@
+M|Dune Watch|60|52|-4|14|sand|ambience/desert.ogg|1|0|0|day
+S|South cairn|30|5|0|0
+S|North cairn|30|47|0|180
+S|West cairn|6|26|0|90
+S|East cairn|54|26|0|270
+S|South west fall|10|8|0|45
+S|North east fall|50|44|0|225
+S|South east fall|50|8|0|315
+S|North west fall|10|44|0|135
+P|Dune bed|0|0|60|52|0|0|sand|floor|0|y|1
+Z|Dry lake|0|0|60|52|-4|14|sand|ambience/desert.ogg|0|none
+Z|Stone road|26|1|34|51|-1|10|gravel|ambience/desert.ogg|0|none
+Z|Caravan track|1|23|59|29|-1|10|dirt|ambience/desert.ogg|0|none
+Z|Sun stone|25|21|35|31|-1|10|stone|ambience/desert.ogg|0|none
+W|Western arch|16|16|18|23|0|5|stone|1
+W|Eastern arch|42|29|44|36|0|5|stone|1
+W|Northern tomb|24|36|30|38|0|4|stone|1
+W|Southern tomb|30|14|36|16|0|4|stone|1
+W|Salt pillar|21|27|23|29|0|5|stone|1
+W|Gold pillar|37|23|39|25|0|5|stone|1
+A|Western wind|ambience/wind_gust.ogg|2|26|1|26|0.27

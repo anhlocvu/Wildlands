@@ -1,0 +1,66 @@
+// Authored routes for the five signal stations. Keep travel player-driven.
+// A cue advances at each bend. Use the same trail backwards to reach safety.
+class TrailStop {
+	string label;
+	double x, y, z;
+	TrailStop(const string&in name, double tx, double ty, double tz = 0) {
+		label = name;
+		x = tx; y = ty; z = tz;
+	}
+	double distance(double px, double py, double pz) {
+		return get_3d_distance(x, y, z, px, py, pz);
+	}
+}
+
+TrailStop@[] signal_trail(const string&in slug, bool returning) {
+	TrailStop@[] stops;
+	if (slug == "saltwind_harbour") {
+		stops = {
+			TrailStop("Net Loft", 21, 18),
+			TrailStop("Loft exit", 26, 18),
+			TrailStop("Pier approach", 26, 31),
+			TrailStop("Shore path", 39, 31),
+			TrailStop("Beach", 39, 50),
+			TrailStop("Lighthouse stairs", 67, 55),
+			TrailStop("Lighthouse landing", 67, 55, 12),
+			TrailStop("East railing", 70, 57, 12),
+			TrailStop("Lighthouse signal", 70, 62, 12)
+		};
+	} else if (slug == "lantern_marsh") {
+		stops = {
+			TrailStop("Ferryman Shelter", 10, 32),
+			TrailStop("Guide bell, end of the walkway", 61, 32),
+			TrailStop("Herbalist hut", 70, 38),
+			TrailStop("Marsh lantern", 70, 43)
+		};
+	} else if (slug == "frostline_pass") {
+		stops = {
+			TrailStop("Survey Lodge", 40, 13),
+			TrailStop("Bottom of the ramp", 41, 46),
+			TrailStop("Top of the ramp", 41, 62, 8),
+			TrailStop("End of the snowbridge", 41, 77, 8),
+			TrailStop("Radio mast", 41, 84, 8)
+		};
+	} else if (slug == "cinder_vault") {
+		stops = {
+			TrailStop("Lamp Room", 12, 16),
+			TrailStop("West gallery opening", 23, 22),
+			TrailStop("East gallery opening", 32, 22),
+			TrailStop("Bottom of the ore ramp", 51, 20),
+			TrailStop("Top of the ore ramp", 61, 20, 5),
+			TrailStop("Crane signal", 68, 23, 5)
+		};
+	} else if (slug == "sunscar_basin") {
+		stops = {
+			TrailStop("Caravan Wells", 34, 9),
+			TrailStop("Dune trail, west of the cactus", 35, 40),
+			TrailStop("Temple entrance", 43, 55),
+			TrailStop("Beyond the fire", 43, 61),
+			TrailStop("East aisle", 49, 61),
+			TrailStop("Back of the temple", 49, 72),
+			TrailStop("Temple mirror", 43, 72)
+		};
+	}
+	if (returning) stops.reverse();
+	return stops;
+}

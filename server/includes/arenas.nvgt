@@ -1,0 +1,229 @@
+// Opt-in free-for-all. Normal character equipment is never modified.
+#include "world.nvgt"
+
+bool arena_member(PlayerSession@ ps, MapInstance@ mi) {
+	return ps.authed && ps.peer_id != 0 && @ps.arena != null && ps.current_map == mi.slug;
+}
+
+void arena_equip(ServerCtx@ ctx, PlayerSession@ ps, const string&in slot) {
+	if (@ps.arena == null) return;
+	if (slot == "1") ps.arena.weapon = "iron_sword";
+	else if (slot == "2") ps.arena.weapon = "wooden_bow";
+	else if (slot == "3") ps.arena.weapon = "spear";
+	else return;
+	ItemDef@ item = find_item(ps.arena.weapon);
+	string info = item.name + ", " + item.damage + " damage, range " + fmt2(item.range);
+	if (slot == "2") info += ", " + ps.arena.arrows + " arrows";
+	ctx.send_speech(ps, MBUF_GAME, true, info + ".");
+	ctx.send_sfx_to(ps, "self", "hands/" + item.id + ".ogg", ps.x, ps.y, ps.z, 0.6);
+}
+
+void arena_spawn(ServerCtx@ ctx, PlayerSession@ ps, MapInstance@ mi, uint64 now) {
+	// Choose the start with the largest clearance to a live opponent.
+	double best = -1;
+	MapSpawn@ spawn = mi.map.spawns[0];
+	for (uint i = 0; i < mi.map.spawns.length(); i++) {
+		MapSpawn@ test = mi.map.spawns[i];
+		double nearest = 9999;
+		for (uint k = 0; k < ctx.sessions.length(); k++) {
+			PlayerSession@ other = ctx.sessions[k];
+			if (@other == @ps || !arena_member(other, mi)) continue;
+			double d = get_2d_distance(test.x, test.y, other.x, other.y);
+			if (d < nearest) nearest = d;
+		}
+		if (nearest > best) { best = nearest; @spawn = test; }
+	}
+	if (ps.current_map != mi.slug) {
+		world_transfer_player_map(ctx, ps, mi, spawn.x, spawn.y, spawn.z, spawn.facing, "combat/duel_start.ogg");
+	} else {
+		ps.x = spawn.x; ps.y = spawn.y; ps.z = spawn.z;
+		ps.facing = spawn.facing;
+		ps.vx = 0; ps.vy = 0; ps.vz = 0;
+		ps.step_rem_x = 0; ps.step_rem_y = 0;
+		ps.on_ground = true;
+		ps.fall_start_z = ps.z;
+		ps.was_moving = false;
+		ps.last_zone = "";
+		ctx.send_control(ps, pkt_2("FACE", "" + ps.facing));
+	}
+	ps.hp = 100;
+	ps.stamina = 100;
+	ps.fracture_until_ms = 0;
+	ps.blocking = false;
+	ps.input_mask = 0;
+	ps.jump_pending = false;
+	ps.arena.arrows = 12;
+	ps.arena.protected_until_ms = now + PK_PROTECTION;
+	if (@ps.survivor != null) {
+		ps.survivor.route.resize(0);
+		ps.survivor.windup = 0;
+		ps.survivor.target = "";
+		ps.survivor.next_strike = now + 2500;
+	}
+}
+
+void arena_join(ServerCtx@ ctx, PlayerSession@ ps, const string&in slug, uint64 now) {
+	if (@ps.arena != null || is_pk_map(ps.current_map)) {
+		ctx.send_speech(ps, MBUF_GAME, true, "Leave the current match first.");
+		return;
+	}
+	if (!ready_for_trip(ctx, ps, now)) return;
+	MapInstance@ mi = ctx.find_map(slug);
+	if (@mi == null || !is_pk_map(slug) || mi.map.spawns.length() == 0 || !mi.map.pvp_enabled) {
+		ctx.send_speech(ps, MBUF_GAME, true, "That arena is unavailable.");
+		return;
+	}
+	ArenaVisit visit;
+	visit.home = ps.current_map;
+	visit.x = ps.x; visit.y = ps.y; visit.z = ps.z;
+	visit.facing = ps.facing;
+	visit.hp = ps.hp; visit.stamina = ps.stamina; visit.hunger = ps.hunger;
+	visit.thirst = ps.thirst; visit.warmth = ps.warmth; visit.fracture_until_ms = ps.fracture_until_ms;
+	@ps.arena = visit;
+	ps.duel_invite_from = "";
+	arena_spawn(ctx, ps, mi, now);
+	ctx.broadcast_speech_map(mi.slug, MBUF_SOCIAL, false, ps.name + " joined " + mi.map.name + ".");
+	ctx.send_speech(ps, MBUF_GAME, false, "PK. First to five.", "{hand_left} sword, {hand_right} bow, {spear} spear. {attack} to attack, {block} to guard, {target} to find a rival, {face} to face. {expeditions} for score and exit.");
+}
+
+void arena_leave(ServerCtx@ ctx, PlayerSession@ ps, uint64 now) {
+	ArenaVisit@ a = ps.arena;
+	if (@a == null || @ps.survivor != null) {
+		ctx.send_speech(ps, MBUF_GAME, false, "You are not in a match.");
+		return;
+	}
+	MapInstance@ dest = ctx.find_map(a.home);
+	if (@dest == null) {
+		@dest = ctx.default_map();
+		MapSpawn@ sp = dest.map.spawns[0];
+		a.x = sp.x; a.y = sp.y; a.z = sp.z; a.facing = sp.facing;
+	}
+	ctx.broadcast_speech_map(ps.current_map, MBUF_SOCIAL, false, ps.name + " left the arena.");
+	ps.hp = a.hp; ps.stamina = a.stamina; ps.hunger = a.hunger;
+	ps.thirst = a.thirst; ps.warmth = a.warmth; ps.fracture_until_ms = a.fracture_until_ms;
+	ps.last_hurt = 0;
+	ps.next_travel = now + 1500;
+	@ps.arena = null;
+	world_transfer_player_map(ctx, ps, dest, a.x, a.y, a.z, a.facing, "combat/pk_end.ogg");
+	ctx.send_inv(ps);
+	ctx.send_speech(ps, MBUF_GAME, false, "Back at camp. Your gear is unchanged.");
+}
+
+void arena_status(ServerCtx@ ctx, PlayerSession@ ps, uint64 now) {
+	if (@ps.arena == null) {
+		ctx.send_speech(ps, MBUF_GAME, false, "Join a PK arena at a safe outpost.", "Open Expeditions with {expeditions}.");
+		return;
+	}
+	MapInstance@ mi = ctx.player_map(ps);
+	string line = mi.map.name + ". ";
+	if (mi.round_restart > 0) line += "Between rounds. ";
+	else if (mi.round_end <= now) line += "Waiting for opponents. ";
+	else line += ((mi.round_end - now + 999) / 1000) + " seconds left. ";
+	line += "You have " + ps.arena.score + " points, " + ps.arena.deaths + " deaths. "
+		+ find_item(ps.arena.weapon).name + ", " + ps.arena.arrows + " arrows. ";
+	if (now < ps.arena.protected_until_ms) line += "Spawn protection. ";
+	for (uint i = 0; i < ctx.sessions.length() && line.length() < 430; i++) {
+		PlayerSession@ other = ctx.sessions[i];
+		if (!arena_member(other, mi) || @other == @ps) continue;
+		line += other.name + " " + other.arena.score + ". ";
+	}
+	ctx.send_speech(ps, MBUF_GAME, true, line);
+}
+
+void arena_finish(ServerCtx@ ctx, MapInstance@ mi, uint64 now) {
+	PlayerSession@ best;
+	bool tied = false;
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ ps = ctx.sessions[i];
+		if (!arena_member(ps, mi)) continue;
+		if (@best == null || ps.arena.score > best.arena.score) { @best = ps; tied = false; }
+		else if (ps.arena.score == best.arena.score) tied = true;
+		ps.input_mask = 0;
+		ps.jump_pending = false;
+		ctx.send_sfx_to(ps, "self", "combat/pk_end.ogg", ps.x, ps.y, ps.z);
+	}
+	string result = "Draw.";
+	if (@best != null && !tied) {
+		result = best.name + " wins with " + best.arena.score + " points.";
+		if (@best.account != null) {
+			best.account.pk_wins++;
+			ctx.accounts.dirty = true;
+			journal_award(ctx, best, TASK_ARENA);
+			expedition_sync(ctx, best);
+		}
+	}
+	ctx.broadcast_speech_map(mi.slug, MBUF_GAME, true, result + " Next round in 12 seconds.", "{expeditions} to leave.");
+	mi.round_end = 0;
+	mi.round_restart = now + 12000;
+}
+
+void arena_defeat(ServerCtx@ ctx, MapInstance@ mi, PlayerSession@ victim, PlayerSession@ killer, uint64 now) {
+	victim.arena.deaths++;
+	victim.arena.streak = 0;
+	if (@killer != null && arena_member(killer, mi)) {
+		killer.arena.score++;
+		killer.arena.streak++;
+		ctx.broadcast_speech_map(mi.slug, MBUF_GAME, false, killer.name + " defeated " + victim.name + ". "
+			+ killer.arena.score + " of " + PK_LIMIT + (killer.arena.streak >= 3 ? ", streak " + killer.arena.streak : "") + ".");
+		if (killer.arena.score >= PK_LIMIT) {
+			arena_finish(ctx, mi, now);
+			victim.hp = 100;
+			return;
+		}
+	}
+	arena_spawn(ctx, victim, mi, now);
+	ctx.broadcast_sfx_3d(mi.slug, "actors", "combat/respawn.ogg", victim.x, victim.y, victim.z, 0.7, 25);
+	ctx.send_speech(victim, MBUF_GAME, true, "Respawned. Four seconds of protection or until you attack.");
+}
+
+void arena_tick(ServerCtx@ ctx, uint64 now) {
+	for (uint m = 0; m < ctx.maps.length(); m++) {
+		MapInstance@ mi = ctx.maps[m];
+		if (!is_pk_map(mi.slug)) continue;
+		int humans = 0, players = 0;
+		for (uint i = 0; i < ctx.sessions.length(); i++) {
+			PlayerSession@ ps = ctx.sessions[i];
+			if (!arena_member(ps, mi)) continue;
+			players++;
+			if (@ps.survivor == null) humans++;
+		}
+		if (humans == 0 || players < 2) {
+			if (humans > 0 && mi.round_end > 0) ctx.broadcast_speech_map(mi.slug, MBUF_GAME, false, "Waiting for another fighter.");
+			mi.round_end = 0;
+			mi.round_restart = 0;
+			mi.arrows.resize(0);
+			continue;
+		}
+		if (mi.round_end != 0 && now >= mi.round_end) {
+			arena_finish(ctx, mi, now);
+			continue;
+		}
+		if (mi.round_restart > now) continue;
+		if (mi.round_end == 0) {
+			mi.arrows.resize(0);
+			mi.round_end = now + PK_DURATION;
+			mi.last_minute = false;
+			for (uint i = 0; i < ctx.sessions.length(); i++) {
+				PlayerSession@ ps = ctx.sessions[i];
+				if (!arena_member(ps, mi)) continue;
+				ps.arena.score = 0; ps.arena.deaths = 0; ps.arena.streak = 0;
+				// Also reset fighters who waited in an empty arena.
+				arena_spawn(ctx, ps, mi, now);
+				ctx.send_sfx_to(ps, "self", "multi/countdown_tick.ogg", ps.x, ps.y, ps.z);
+			}
+			mi.round_restart = 0;
+			ctx.broadcast_speech_map(mi.slug, MBUF_GAME, false, "Round started. Four minutes. Attacking ends spawn protection.");
+		} else if (!mi.last_minute && mi.round_end <= now + 60000) {
+			mi.last_minute = true;
+			ctx.broadcast_speech_map(mi.slug, MBUF_GAME, false, "One minute remaining.");
+		}
+	}
+}
+
+void arena_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64 now) {
+	string op = field(p, 1, "");
+	if (op == "join") arena_join(ctx, ps, field(p, 2, ""), now);
+	else if (op == "leave") arena_leave(ctx, ps, now);
+	else if (op == "status") arena_status(ctx, ps, now);
+	else if (op == "equip") arena_equip(ctx, ps, field(p, 2, ""));
+}

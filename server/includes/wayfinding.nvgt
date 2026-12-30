@@ -1,0 +1,144 @@
+// Survivors walk alongside the player until the destination is in reach.
+// They never move the player's character or consume the requested material.
+const string[] guide_kinds = {"water", "camp", "fire", "wood", "stone", "reeds", "berries", "herbs", "iron_ore", "crystal", "mushroom", "fruit", "shell"};
+
+string guide_topic(const string&in words) {
+	if (mentions(words, {"stop guiding", "stop leading", "cancel walk", "cancel the walk", "stop the walk", "cancel guide"})) return "guide_cancel";
+	if (mentions(words, {"where are we going", "walk status", "how far to go", "are we there yet"})) return "guide_status";
+	if (!mentions(words, {"lead me", "guide me", "show me the way", "take me to", "walk me to", "take me back to"}) ||
+		mentions(words, {"not", "don t", "stop", "never"})) return "";
+	if (mentions(words, {"stream", "water", "bank", "river", "lake", "pond", "creek", "fishing"})) return "guide:water";
+	if (mentions(words, {"fire", "campfire", "hearth", "heat"})) return "guide:fire";
+	if (mentions(words, {"camp", "home", "outpost", "spawn"})) return "guide:camp";
+	if (mentions(words, {"tree", "trees", "logs", "wood", "driftwood"})) return "guide:wood";
+	if (mentions(words, {"iron", "ore"})) return "guide:iron_ore";
+	string[] aliases = {"", "", "", "", "rock", "reed", "berry", "herb", "iron", "crystals", "mushrooms", "dates", "shells"};
+	for (uint i = 4; i < guide_kinds.length(); i++) {
+		string id = guide_kinds[i];
+		if (mentions(words, {id, aliases[i], item_name(id).lower()})) return "guide:" + id;
+	}
+	return "guide_help";
+}
+
+WalkingTrip@ find_walk(MapInstance@ mi, PlayerSession@ human, const string&in kind) {
+	if (@mi == null || guide_kinds.find(kind) < 0) return null;
+	WalkingTrip walk;
+	walk.slug = mi.slug;
+	walk.kind = kind;
+	walk.label = item_name(kind).lower();
+	if (kind == "water") {
+		for (uint i = 0; i < mi.map.waters.length(); i++) {
+			MapWater@ w = mi.map.waters[i];
+			walk.consider(human, clampd(human.x, w.min_x, w.max_x), clampd(human.y, w.min_y, w.max_y), w.max_z);
+		}
+	} else if (kind == "camp" && mi.map.spawns.length() > 0) {
+		MapSpawn@ sp = mi.map.spawns[0];
+		walk.consider(human, sp.x, sp.y, sp.z);
+	} else if (kind == "fire") {
+		walk.label = "the campfire";
+		for (uint i = 0; i < mi.map.emitters.length(); i++) {
+			MapEmitter@ e = mi.map.emitters[i];
+			if (e.sound_file.find("campfire") >= 0) walk.consider(human, e.x, e.y, e.z);
+		}
+	} else {
+		for (uint i = 0; i < mi.nodes.length(); i++) {
+			ResourceNode@ n = mi.nodes[i];
+			if (n.charges > 0 && material_from_node(n.type) == kind)
+				walk.consider(human, n.x, n.y, n.z, int(i));
+		}
+	}
+	if (walk.distance > 75) return null;
+	return walk;
+}
+
+bool walk_arrived(WalkingTrip@ walk, MapInstance@ mi, PlayerSession@ person) {
+	double d = get_3d_distance(walk.x, walk.y, walk.z, person.x, person.y, person.z);
+	double reach = walk.kind == "fire" ? 3.8 : (walk.kind == "camp" ? 1.5 : 2.5);
+	if (d > reach || !person.on_ground) return false;
+	return !mi.map.segment_occluded(person.x, person.y, person.z + 1, walk.x, walk.y, walk.z + 0.6);
+}
+
+void end_walk(ServerCtx@ ctx) {
+	if (@ctx.walk == null) return;
+	PlayerSession@ guide = ctx.find_session_by_name(ctx.walk.guide);
+	if (@guide != null && @guide.survivor != null) {
+		guide.input_mask = 0;
+		SurvivorMind@ b = guide.survivor;
+		b.route.resize(0); b.footprints.resize(0); b.next_goal = 0; b.resource = -1;
+		b.task = b.follows == "" ? "at camp" : "walking with " + b.follows;
+	}
+	@ctx.walk = null;
+}
+
+string guide_answer(ServerCtx@ ctx, PlayerSession@ bot, PlayerSession@ human, const string&in topic, uint64 now) {
+	if (!ctx.offline || @bot.survivor == null) return "";
+	if (topic == "guide_help") return "Try lead me to the water, guide me to wood or take me back to camp. You can also ask for a fire or materials.";
+	if (topic == "guide_cancel") {
+		if (@ctx.walk == null) return "We're not on a walk.";
+		if (ctx.walk.guide != bot.name) return "You're walking with " + ctx.walk.guide + ". Ask them to stop guiding.";
+		end_walk(ctx);
+		return "We'll stop here.";
+	}
+	if (@ctx.walk != null) {
+		WalkingTrip@ w = ctx.walk;
+		return (w.guide == bot.name ? "I'm" : w.guide + " is") + " guiding you to " + w.label + ", " + talk_direction(human, w.x, w.y) + ". Say stop guiding to cancel.";
+	}
+	if (topic == "guide_status") return "No walk in progress. Try asking me to lead you to water.";
+	if (@human.arena != null || @bot.arena != null || human.duel_opponent != "" || bot.duel_opponent != "") return "We'll have to wait until the fight is over.";
+	if (bot.survivor.order != "") return "Let me finish the pickup first.";
+	if (bot.current_map != human.current_map || abs(bot.z - human.z) > 1 ||
+		get_2d_distance(bot.x, bot.y, human.x, human.y) > 25) return "Meet me on the same level, within 25 steps. I'm in " + ctx.player_map(bot).map.name + ".";
+	MapInstance@ mi = ctx.player_map(human);
+	WalkingTrip@ walk = find_walk(mi, human, topic.substr(6));
+	if (@walk == null) return "I couldn't find that within 75 steps on this level. Check the trails with {landmarks}.";
+	if (walk_arrived(walk, mi, human)) return "You're already within reach of " + walk.label + ".";
+	walk.guide = bot.name;
+	walk.entity = "ent:p" + bot.peer_id;
+	walk.start = now + 2400;
+	walk.deadline = walk.start + 150000;
+	@ctx.walk = walk;
+	bot.survivor.resource = -1;
+	bot.survivor.pause_until = 0;
+	bot.survivor.route.resize(0);
+	bot.survivor.task = "showing " + human.name + " the way to " + walk.label;
+	bot.input_mask = 0;
+	return "Follow my footsteps to " + walk.label + ". {face} faces me, {trk_read} checks distance. I'll wait if you fall behind. Say stop guiding to cancel.";
+}
+
+void lead_walk(ServerCtx@ ctx, MapInstance@ mi, PlayerSession@ bot, PlayerSession@ human, uint64 now) {
+	WalkingTrip@ w = ctx.walk;
+	if (now < w.start) return;
+	if (now >= w.deadline || (w.source >= 0 && (uint(w.source) >= mi.nodes.length() ||
+		mi.nodes[uint(w.source)].charges == 0 || material_from_node(mi.nodes[uint(w.source)].type) != w.kind))) {
+		ctx.send_speech(human, MBUF_SOCIAL, false, bot.name + (now >= w.deadline ? ". Let's stop here. Ask me to lead again when you're ready." : ". That source ran out. Let's pick another spot."));
+		end_walk(ctx);
+		return;
+	}
+	if (walk_arrived(w, mi, human)) {
+		string hint;
+		if (w.kind == "water") hint = "Shift {interact} for water, or cast your line here.";
+		else if (w.kind == "fire") hint = "Use {craft} to cook here.";
+		else if (w.source >= 0) hint = "Use Shift {interact} to gather.";
+		ctx.send_speech(human, MBUF_SOCIAL, true, bot.name + ". We've reached " + w.label + ".", hint);
+		end_walk(ctx);
+		return;
+	}
+	double d = get_3d_distance(bot.x, bot.y, bot.z, human.x, human.y, human.z);
+	if (!w.met) {
+		if (d > 2.5 || mi.map.segment_occluded(bot.x, bot.y, bot.z + 1, human.x, human.y, human.z + 1)) {
+			survivor_walk(bot, mi, human.x, human.y, now, d > 5);
+			return;
+		}
+		w.met = true;
+		bot.survivor.route.resize(0);
+	}
+	if (d > 5 || walk_arrived(w, mi, bot)) {
+		if (w.last_hint == 0 || now >= w.last_hint + 14000) {
+			w.last_hint = now;
+			ctx.send_speech(human, MBUF_SOCIAL, false, bot.name + ". I'm waiting " + talk_direction(human, bot.x, bot.y) + " from you.", "{face} turns toward me.");
+			ctx.send_sfx_to(human, "actors", "gestures/whistle.ogg", bot.x, bot.y, bot.z, 0.65);
+		}
+		return;
+	}
+	survivor_walk(bot, mi, w.x, w.y, now);
+}

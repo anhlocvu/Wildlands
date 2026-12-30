@@ -1,0 +1,277 @@
+// Pack, equipment, field guide and recipes. Never send a stale menu index
+// to a field server. Only older servers require the legacy slot protocol.
+void send_gear(NetClient@ nc, const string&in op, const string&in id = "") {
+	if (!nc.field_actions) { say("This server has no field actions.", true); return; }
+	nc.send_control(pkt_4("ACT", "gear", op, id));
+}
+
+void gear_wait(NetClient@ nc, uint seq) {
+	timer t;
+	while (nc.state == CONN_READY && nc.inv_seq == seq && t.elapsed < 450) { wait(5); pump_menu_net(nc); }
+}
+
+void assign_item(NetClient@ nc, const string&in id, const string&in side) {
+	int idx = pack_index(nc, id);
+	if (idx < 0) { say("Your pack changed.", true); return; }
+	uint s = nc.inv_seq;
+	if (nc.field_actions) send_gear(nc, side, id);
+	else nc.send_control(pkt_4("ACT", "assign_hand", side, "" + idx));
+	gear_wait(nc, s);
+}
+
+void use_inventory_item(NetClient@ nc, const string&in id) {
+	ItemDef@ d = find_item(id);
+	if (@d == null || nc.count_inv(id) == 0) { say("Your pack changed.", true); return; }
+	if (nc.field_actions) { send_gear(nc, "use", id); return; }
+	if (d.category == "kit") { nc.send_control("ACT|build|" + (d.build_type != "" ? d.build_type : id)); return; }
+	if (nc.left_hand_id != id && nc.right_hand_id != id) assign_item(nc, id, "left");
+	int hand = nc.left_hand_id == id ? 1 : (nc.right_hand_id == id ? 2 : 0);
+	if (hand == 0) return;
+	if (nc.active_hand != hand) {
+		uint seq = nc.inv_seq;
+		nc.send_control("ACT|hand|" + hand);
+		gear_wait(nc, seq);
+	}
+	if (nc.active_hand == hand && (hand == 1 ? nc.left_hand_id : nc.right_hand_id) == id)
+		nc.send_control("ACT|use_hand");
+}
+
+void run_hands_menu(NetClient@ nc) {
+	menu m;
+	init_std_menu(m, hands_summary(nc));
+	if (nc.left_hand_id != "") m.add_item((nc.active_hand == 1 ? "Stow " : "Select ") + gear_name(nc, nc.left_hand_id) + ", left", "1");
+	if (nc.right_hand_id != "") m.add_item((nc.active_hand == 2 ? "Stow " : "Select ") + gear_name(nc, nc.right_hand_id) + ", right", "2");
+	if (nc.field_actions && (nc.left_hand_id != "" || nc.right_hand_id != "")) {
+		m.add_item("Switch left and right", "swap");
+		m.add_item("Empty both hands", "stow");
+	}
+	if (nc.field_actions && nc.equipped_armor_id != "") m.add_item("Take off " + gear_name(nc, nc.equipped_armor_id), "unequip");
+	m.add_item("Back", "__back");
+	string id = choose_field_item(m, nc);
+	if (id == "1" || id == "2") nc.send_control("ACT|hand|" + id);
+	else if (id != "") send_gear(nc, id);
+}
+
+void bind_belt(NetClient@ nc, uint slot, const string&in id, bool clear) {
+	if (slot >= nc.profile.belt.length() || @find_item(id) == null) return;
+	nc.profile.belt[slot] = clear ? "" : id;
+	bool saved = nc.profile.save_settings();
+	g_audio.play_ui_cue("ui/menu_select.ogg", 0.6f);
+	say(nc.profile.binding_name("belt_" + slot) + ", " + gear_name(nc, nc.profile.belt[slot]) +
+		(saved ? "." : ". Could not save the shortcut to disk."), true);
+}
+
+void use_belt(NetClient@ nc, uint slot, bool read_only) {
+	if (slot >= nc.profile.belt.length()) return;
+	string id = nc.profile.belt[slot];
+	if (@find_item(id) == null) {
+		say(nc.profile.key_hint("Empty. In {inventory}, press ") + ((slot + 4) % 10) + " on an item to assign it.", true);
+		return;
+	}
+	if (read_only || nc.count_inv(id) == 0) { say(pack_label(nc, id), true); return; }
+	send_gear(nc, "equip", id);
+}
+
+void describe_gear(const string&in text) {
+	add_buffer(BUF_GAME, text);
+	say(text, true);
+}
+
+void restore_gear_focus(menu@ m, int pos, bool announce) {
+	m.focus_first_item = false;
+	m.set_focused_item(clampi(pos, 0, m.item_count - 1), false);
+	m.automatic_intro = announce;
+}
+
+string gear_choices(NetClient@ nc, const string&in id, bool guide) {
+	menu m;
+	init_std_menu(m, gear_details(nc, id));
+	if (!guide) {
+		m.add_item("Use or equip", "use");
+		m.add_item("Put in left hand", "left");
+		m.add_item("Put in right hand", "right");
+		if (nc.expeditions) m.add_item("Drop a quantity", "drop");
+	}
+	TrackerTarget@ source = closest_source(nc, id);
+	if (@source != null) m.add_item("Track " + describe_target(source.label, nc.my_facing, nc.my_x, nc.my_y, nc.my_z, source.x, source.y, source.z), "track");
+	for (uint i = 0; i < g_recipes.length(); i++) {
+		RecipeDef@ r = g_recipes[i];
+		if (!nc.field_actions && field_recipe(r)) continue;
+		if (r.output_id != id && r.ing_ids.find(id) < 0) continue;
+		m.add_item((r.output_id == id ? "Make this. " : "Ingredient for. ") + recipe_description(nc, r, true), "recipe:" + r.id);
+	}
+	m.add_item("Back", "__back");
+	string choice = choose_field_item(m, nc);
+	if (choice == "track" && @source != null) {
+		g_tracker.set_target(nc, source, true);
+		g_tracker.read_tracked(nc);
+	}
+	return choice;
+}
+
+int next_gear_category(int category, bool back) {
+	int size = int(gear_categories.length());
+	return (category + (back ? -1 : 1) + size) % size;
+}
+
+void run_inventory_menu(NetClient@ nc, bool guide = false) {
+	if (is_pk_map(nc.current_map_slug)) { run_pk_menu(nc); return; }
+	if (guide && !nc.field_actions) { say("The field guide requires an updated server.", true); return; }
+	g_audio.play_ui_cue("ui/inv_open.ogg", 0.85f);
+	string slug = nc.current_map_slug, selected;
+	int cat = 0, position = 0;
+	bool first = true, announce = true;
+	while (nc.state == CONN_READY && slug == nc.current_map_slug) {
+		string[] ids = gear_ids(nc, cat, guide);
+		string intro = (guide ? "Item guide. " : "Pack. ") + gear_categories[uint(cat)] + ", %0.";
+		if (first) intro += " Tab for categories. Space for details." + (guide ? " Enter for sources and recipes." :
+			" Left or Right to hold. Enter to use. Shift Enter for actions." + (nc.field_actions ? " Four through zero to assign a shortcut." : ""));
+		menu m;
+		init_std_menu(m, intro);
+		m.open_sound = "";
+		m.close_sound = g_audio_silent ? "" : @m.pack_file != null ? g_library.choose("ui/inv_close.ogg") : "inv_close.ogg";
+		for (uint i = 0; i < ids.length(); i++) m.add_item(pack_label(nc, ids[i]), ids[i]);
+		if (ids.length() == 0) m.add_item("Empty. Tab for another category.", "__empty");
+		if (ids.find(selected) >= 0) position = ids.find(selected);
+		restore_gear_focus(m, position, announce);
+		first = false; announce = false;
+		uint seq = nc.inv_seq;
+		string action;
+		get_characters();
+		while (nc.state == CONN_READY && slug == nc.current_map_slug) {
+			wait(5); pump_menu_net(nc);
+			if (nc.state != CONN_READY || slug != nc.current_map_slug) return;
+			bool shift = key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT);
+			position = m.focused_item;
+			selected = position >= 0 && position < int(ids.length()) ? ids[uint(position)] : "";
+			if (seq != nc.inv_seq) { action = "refresh"; break; }
+			if (key_pressed(KEY_TAB)) {
+				cat = next_gear_category(cat, shift);
+				selected = ""; position = 0; announce = true; action = "refresh"; break;
+			}
+			if (selected != "") {
+				if (key_pressed(KEY_SPACE) || key_pressed(KEY_F1)) { describe_gear(gear_details(nc, selected)); continue; }
+				if (shift && (key_pressed(KEY_RETURN) || key_pressed(KEY_NUMPAD_ENTER))) { action = "choices"; break; }
+				if (!guide) {
+					if (key_pressed(KEY_LEFT)) { action = "left"; break; }
+					if (key_pressed(KEY_RIGHT)) { action = "right"; break; }
+					if (nc.expeditions && key_pressed(KEY_DELETE)) { action = "drop"; break; }
+					if (nc.field_actions) {
+						for (int i = 0; i < 7; i++) {
+							if (!key_pressed(i == 6 ? KEY_0 : KEY_4 + i)) continue;
+							bind_belt(nc, uint(i), selected, shift);
+							action = "refresh"; break;
+						}
+						if (action != "") break;
+					}
+				}
+			}
+			if (!m.monitor()) {
+				selected = m.selected_item_id;
+				position = m.selected_item;
+				if (selected == "" || selected == "__empty") return;
+				action = guide ? "choices" : "use";
+				break;
+			}
+		}
+		if (action == "refresh") continue;
+		if (nc.state != CONN_READY || slug != nc.current_map_slug || selected == "") return;
+		if (action == "choices") action = gear_choices(nc, selected, guide);
+		if (nc.state != CONN_READY || slug != nc.current_map_slug || action == "track") return;
+		if (action.starts_with("recipe:")) {
+			run_crafting_menu(nc, false, false, action.substr(7));
+			return;
+		}
+		if (action == "drop") {
+			int pos = pack_index(nc, selected);
+			if (pos >= 0) run_give_menu(nc, "-", pos);
+			return;
+		}
+		if (action == "left" || action == "right") assign_item(nc, selected, action);
+		else if (action == "use") {
+			use_inventory_item(nc, selected);
+			g_audio.play_ui_cue("ui/inv_close.ogg", 0.65f);
+			return;
+		} else announce = true;
+	}
+}
+
+int choose_batches(NetClient@ nc, RecipeDef@ r) {
+	menu m;
+	init_std_menu(m, "Choose batches. Only amounts that fit your pack are listed.");
+	int limit = material_limit(nc, r);
+	for (int n = 1; n <= limit; n++) {
+		if (!batch_fits(nc, r, n)) continue;
+		m.add_item(n + (n == 1 ? " batch, " : " batches, ") + (n * r.output_qty) + " " + gear_name(nc, r.output_id), "" + n);
+	}
+	if (m.item_count == 0) { describe_gear(recipe_description(nc, r, true)); return 0; }
+	m.add_item("Cancel", "__back");
+	return safe_int(choose_field_item(m, nc), 0, 20, 0);
+}
+
+string[] recipe_choices(NetClient@ nc, int category, bool ready, bool hands) {
+	string[] ids;
+	for (uint i = 0; i < g_recipes.length(); i++) {
+		RecipeDef@ r = g_recipes[i];
+		if (!nc.field_actions && field_recipe(r)) continue;
+		if (hands && !fits_hands(r, nc.left_hand_id, nc.right_hand_id)) continue;
+		if (category != 0 && gear_category(r.output_id) != category) continue;
+		if (ready && largest_batch(nc, r) <= 0) continue;
+		ids.insert_last(r.id);
+	}
+	return ids;
+}
+
+void run_crafting_menu(NetClient@ nc, bool ready = false, bool hands = false, string selected = "") {
+	if (is_pk_map(nc.current_map_slug)) { run_pk_menu(nc); return; }
+	if (hands && !nc.field_actions) { say("Combining items requires an updated server.", true); return; }
+	if (hands && nc.left_hand_id == "" && nc.right_hand_id == "") {
+		say(nc.profile.key_hint("Hold an ingredient first. Press {inventory}, then Left or Right Arrow."), true);
+		return;
+	}
+	string slug = nc.current_map_slug;
+	int cat = 0;
+	bool first = true;
+	while (nc.state == CONN_READY && slug == nc.current_map_slug) {
+		string[] ids = recipe_choices(nc, cat, ready, hands);
+		string intro = hands ? "Combine. " + hands_summary(nc) : (ready ? "Ready recipes. " : "Recipes. ");
+		intro += gear_categories[uint(cat)] + ".";
+		if (first) intro += " Tab for categories. Space for ingredients. Enter for one." + (nc.field_actions ? " Shift Enter for quantities." : "");
+		menu m;
+		init_std_menu(m, intro);
+		for (uint i = 0; i < ids.length(); i++) m.add_item(recipe_description(nc, find_recipe(ids[i])), ids[i]);
+		if (ids.length() == 0) m.add_item(hands && cat == 0 ? "No recipe matches these hands. Try one ingredient at a time." : "No recipes here. Tab for another category.", "__empty");
+		restore_gear_focus(m, ids.find(selected), true);
+		first = false;
+		uint seq = nc.inv_seq;
+		bool again = false, quantity = false;
+		while (nc.state == CONN_READY && slug == nc.current_map_slug) {
+			wait(5); pump_menu_net(nc);
+			if (nc.state != CONN_READY || slug != nc.current_map_slug) return;
+			bool shift = key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT);
+			int index = m.focused_item;
+			selected = index >= 0 && index < int(ids.length()) ? ids[uint(index)] : "";
+			if (nc.inv_seq != seq) { again = true; break; }
+			if (key_pressed(KEY_TAB)) { cat = next_gear_category(cat, shift); selected = ""; again = true; break; }
+			if (selected != "" && (key_pressed(KEY_SPACE) || key_pressed(KEY_F1))) {
+				describe_gear(recipe_description(nc, find_recipe(selected), true)); continue;
+			}
+			if (nc.field_actions && shift && (key_pressed(KEY_RETURN) || key_pressed(KEY_NUMPAD_ENTER))) { quantity = true; break; }
+			if (!m.monitor()) { selected = m.selected_item_id; break; }
+		}
+		if (again) continue;
+		RecipeDef@ r = find_recipe(selected);
+		if (@r == null || nc.state != CONN_READY || slug != nc.current_map_slug) return;
+		int batches = 1;
+		if (quantity || (!batch_fits(nc, r, 1) && largest_batch(nc, r) > 1)) batches = choose_batches(nc, r);
+		if (batches <= 0 || slug != nc.current_map_slug) continue;
+		if (!batch_fits(nc, r, batches)) {
+			describe_gear(recipe_description(nc, r, true, batches));
+			return;
+		}
+		string packet = pkt_3("ACT", hands ? "combine" : "craft", selected);
+		if (nc.field_actions) packet += "|" + batches;
+		nc.send_control(packet);
+		return;
+	}
+}

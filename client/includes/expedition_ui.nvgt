@@ -1,0 +1,448 @@
+// Spoken shortcuts and menus for outposts, travel, the journal and arena.
+#include "chat_input.nvgt"
+
+string choose_field_item(menu@ m, NetClient@ nc, bool require_world = true) {
+	while (m.monitor()) {
+		wait(5);
+		pump_menu_net(nc);
+		if (require_world && (@nc == null || nc.state != CONN_READY)) return "";
+	}
+	return m.selected_item_id == "__back" ? "" : m.selected_item_id;
+}
+
+string journal_summary(NetClient@ nc) {
+	int done = 0;
+	for (uint i = 0; i < task_names.length(); i++) if ((nc.journal & (1 << i)) != 0) done++;
+	return done + " of " + task_names.length() + " goals, " + count_signals(nc.journal)
+		+ " of 5 signals. " + nc.coins + " coins, " + nc.fish_caught + " fish, " + nc.pk_wins + " PK wins.";
+}
+
+void run_journal_menu(NetClient@ nc) {
+	if (!nc.expeditions || nc.is_guest) { say("A saved character on an expedition server is required.", true); return; }
+	menu m;
+	init_std_menu(m, "Field journal. " + journal_summary(nc) + " Enter for guidance.");
+	for (uint i = 0; i < task_names.length(); i++) {
+		string status = (nc.journal & (1 << i)) == 0 ? "Open" : "Done";
+		m.add_item(task_names[i] + ", " + status, "" + i);
+	}
+	m.add_item("Back", "__back");
+	string id = choose_field_item(m, nc);
+	if (id == "") return;
+	int idx = safe_int(id, 0, int(task_names.length()) - 1, -1);
+	if (idx < 0) return;
+	string text = nc.profile.key_hint(task_hint(idx));
+	if (idx < 5) text += nc.profile.key_hint(nc.current_map_slug == outpost_ids[uint(idx + 1)] ? " Press {landmarks} for a guided trail." : " Use {expeditions} to travel from an outpost.");
+	say(text, true);
+	add_buffer(BUF_GAME, text);
+}
+
+void run_landmarks(NetClient@ nc) {
+	if (!nc.map_loaded || !nc.snap_received) { say("Still loading this area.", true); return; }
+	string slug = nc.current_map_slug;
+	menu m;
+	init_std_menu(m, nc.current_map_name + nc.profile.key_hint(". Select a landmark, {face} to face it and {trk_read} to read directions."));
+	TrailStop@[] steps = signal_trail(slug, false);
+	if (steps.length() > 0) {
+		m.add_item("Signal trail to " + steps[steps.length() - 1].label + ", from " + steps[0].label, "__trail");
+		m.add_item("Return trail from signal to " + steps[0].label, "__return");
+	}
+	if (g_tracker.active_id != "") m.add_item("Stop tracking " + g_tracker.active_label, "__stop");
+	TrackerTarget@[] list = g_tracker.collect(nc, TRK_CAT_OBJECTS, 100000);
+	// Put the safe spawn first even when it is on the other side of the map.
+	if (nc.map.spawns.length() > 0 && !is_pk_map(slug)) {
+		MapSpawn@ sp = nc.map.spawns[0];
+		TrackerTarget rt;
+		rt.stable_id = "camp";
+		rt.label = sp.label + (nc.map.is_safe_at(sp.x, sp.y, sp.z) ? " outpost" : " spawn");
+		rt.x = sp.x; rt.y = sp.y; rt.z = sp.z;
+		list.insert_at(0, rt);
+	}
+	for (uint i = 0; i < list.length(); i++) {
+		TrackerTarget@ rt = list[i];
+		m.add_item(describe_target(rt.label, nc.my_facing, nc.my_x, nc.my_y, nc.my_z, rt.x, rt.y, rt.z), "" + i);
+	}
+	m.add_item("Back", "__back");
+	string id = choose_field_item(m, nc);
+	if (id == "" || slug != nc.current_map_slug) return;
+	if (id == "__stop") { g_tracker.stop_tracking(); return; }
+	if (id == "__trail" || id == "__return") { g_tracker.start_trail(nc, id == "__return"); return; }
+	int idx = safe_int(id, 0, int(list.length()) - 1, -1);
+	if (idx >= 0) {
+		g_tracker.set_target(nc, list[uint(idx)], true);
+		g_tracker.read_tracked(nc);
+	}
+}
+
+void run_outpost_menu(NetClient@ nc) {
+	menu m;
+	init_std_menu(m, "Travel from " + nc.current_map_name + ". Choose a safe landing.");
+	for (uint i = 0; i < outpost_names.length(); i++) {
+		if (outpost_ids[i] == nc.current_map_slug) continue;
+		string done = i >= 1 && i <= 5 && (nc.journal & (1 << (i - 1))) != 0 ? " Signal restored." : "";
+		m.add_item(outpost_names[i] + ". " + outpost_hints[i] + done, outpost_ids[i]);
+	}
+	m.add_item("Back", "__back");
+	string dest = choose_field_item(m, nc);
+	if (dest != "") nc.send_control(pkt_3("EXP", "travel", dest));
+}
+
+void run_pk_menu(NetClient@ nc) {
+	menu m;
+	bool inside = is_pk_map(nc.current_map_slug);
+	if (inside) {
+		init_std_menu(m, nc.profile.key_hint("Arena. {score} for score. %0 items."));
+		m.add_item("Leave arena and restore gear", "leave");
+		m.add_item("Score, arrows and remaining time", "status");
+		m.add_item(nc.profile.key_hint("Iron sword, key {hand_left}"), "1");
+		m.add_item(nc.profile.key_hint("Bow, key {hand_right}"), "2");
+		m.add_item(nc.profile.key_hint("Spear, key {spear}"), "3");
+		m.add_item("Track nearest rival", "find");
+		if (@nc.offline != null) m.add_item(nc.profile.key_hint(g_tracker.keep_facing ? "Return to manual turning (Shift {face})" : "Keep facing a rival (Shift {face})"), "turn");
+	} else {
+		init_std_menu(m, "PK arenas. First to five points or highest score after four minutes. Your backpack stays at camp.");
+		for (uint i = 0; i < arena_names.length(); i++) m.add_item(arena_names[i] + ". " + arena_hints[i], arena_ids[i]);
+	}
+	m.add_item("Arena controls and rules", "__rules");
+	m.add_item("Back", "__back");
+	string id = choose_field_item(m, nc);
+	if (id == "" || inside != is_pk_map(nc.current_map_slug)) return;
+	if (id == "__rules") {
+		say(nc.profile.key_hint("Free for all. {hand_left} sword, {hand_right} bow, {spear} spear. Twelve arrows per life. {target} tracks the nearest player. {face} faces them. Hold {attack} to attack, {block} to guard. Attacking ends your four seconds of protection. {score} reads the score. {expeditions} to leave."), true);
+	} else if (inside) {
+		if (id == "leave" || id == "status") nc.send_control(pkt_2("PK", id));
+		else if (id == "find") g_tracker.nearest(nc, TRK_CAT_PLAYERS);
+		else if (id == "turn") g_tracker.toggle_facing(nc);
+		else nc.send_control(pkt_3("PK", "equip", id));
+	} else if (is_pk_map(id)) {
+		menu confirm;
+		string opponents = @nc.offline != null ? "Three bot rivals." : "Wait for another player if the arena is empty.";
+		init_std_menu(confirm, arena_names[uint(arena_ids.find(id))] + ". " + opponents + " Join this match?");
+		confirm.add_item("Enter arena", "join");
+		confirm.add_item("Cancel", "__back");
+		if (choose_field_item(confirm, nc) == "join") nc.send_control(pkt_3("PK", "join", id));
+	}
+}
+
+int choose_quantity(NetClient@ nc, const string&in action, int maximum, int price = 0) {
+	if (maximum <= 0) return 0;
+	menu m;
+	init_std_menu(m, action + ". Choose an amount to confirm.");
+	int[] amounts = {1, 2, 5, 10, maximum};
+	int prev = 0;
+	for (uint i = 0; i < amounts.length(); i++) {
+		int n = amounts[i];
+		if (n > maximum || n <= prev) continue;
+		m.add_item(action + ", " + n + (price > 0 ? ", total " + n * price + " coins" : ""), "" + n);
+		prev = n;
+	}
+	m.add_item("Cancel", "__back");
+	return safe_int(choose_field_item(m, nc), 0, maximum, 0);
+}
+
+void run_give_menu(NetClient@ nc, const string&in target, int index = -1) {
+	if (nc.inv.length() == 0) { say("Your backpack is empty.", true); return; }
+	if (is_pk_map(nc.current_map_slug) || !nc.expeditions) { say("Item exchange is unavailable here.", true); return; }
+	string id;
+	if (index >= 0 && index < int(nc.inv.length())) id = nc.inv[uint(index)].id;
+	else {
+		menu m;
+		init_std_menu(m, "Stand within three steps to give an item to " + target + ".");
+		for (uint i = 0; i < nc.inv.length(); i++) m.add_item(format_inv_item_label(nc, nc.inv[i]), nc.inv[i].id);
+		m.add_item("Cancel", "__back");
+		id = choose_field_item(m, nc);
+	}
+	ItemDef@ def = find_item(id);
+	if (@def == null) return;
+	int qty = choose_quantity(nc, target == "-" ? "Drop " + def.name : "Give " + def.name + " to " + target, clampi(nc.count_inv(id), 0, def.stack_max));
+	if (qty > 0) nc.send_control(pkt_5("EXP", "give", target, id, "" + qty));
+}
+
+void run_market_menu(NetClient@ nc, bool sell) {
+	int pos = 0;
+	string verb = sell ? "Sell" : "Buy";
+	while (nc.state == CONN_READY && !is_pk_map(nc.current_map_slug)) {
+		menu m;
+		init_std_menu(m, verb + " at " + nc.current_map_name + ". Balance " + nc.coins + " coins.");
+		for (uint i = 0; i < trade_ids.length(); i++) {
+			ItemDef@ def = find_item(trade_ids[i]);
+			int have = nc.count_inv(trade_ids[i]);
+			if (@def == null || (sell && have < 1)) continue;
+			int cost = sell ? trade_prices[i] / 2 : trade_prices[i];
+			m.add_item(def.name + ", " + cost + " coins each, " + have + " in pack.", "" + i);
+		}
+		if (m.item_count == 0) { say("No matching goods to sell.", true); return; }
+		if (pos < 0 || pos >= m.item_count) pos = 0;
+		m.add_item("Back", "__back");
+		if (pos > 0) {
+			m.focus_first_item = false;
+			m.set_focused_item(pos, false);
+		}
+		string choice = choose_field_item(m, nc);
+		if (choice == "") return;
+		pos = m.focused_item;
+		uint slot = uint(safe_int(choice, 0, int(trade_ids.length()) - 1, 0));
+		int cost = sell ? trade_prices[slot] / 2 : trade_prices[slot];
+		string id = trade_ids[slot];
+		int max_qty = clampi(sell ? nc.count_inv(id) : nc.coins / cost, 0, 20);
+		if (max_qty == 0) { say("Not enough coins. Sell spare goods or complete a journal goal.", true); return; }
+		int qty = choose_quantity(nc, verb + " " + find_item(id).name, max_qty, cost);
+		if (qty <= 0) continue;
+		uint prev = nc.expedition_seq;
+		nc.send_control(pkt_5("EXP", "trade", sell ? "sell" : "buy", id, "" + qty));
+		timer wt;
+		while (wt.elapsed < 1200 && nc.expedition_seq == prev && nc.state == CONN_READY) { wait(5); pump_menu_net(nc); }
+		if (nc.expedition_seq == prev) return;
+	}
+}
+
+void run_bot_options(ClientProfile@ prof, NetClient@ nc) {
+	string[] frequencies = {"Private replies only", "Reply when addressed", "Camp conversations", "Busy OOC"};
+	string[] levels = {"Relaxed", "Standard", "Expert"};
+	int pos = -1;
+	while (true) {
+		menu m;
+		init_std_menu(m, "Offline players. Enter cycles each setting.");
+		m.add_item("Conversation, " + frequencies[uint(prof.bot_talk)], "talk");
+		m.add_item("Combat difficulty, " + levels[uint(prof.bot_skill)], "skill");
+		m.add_item("Back", "__back");
+		if (pos >= 0) {
+			m.automatic_intro = false;
+			m.set_focused_item(pos, false);
+			say(m.get_item_text(pos), true);
+		}
+		string action = choose_field_item(m, nc, false);
+		if (action == "") return;
+		pos = m.focused_item;
+		if (action == "talk") prof.bot_talk = (prof.bot_talk + 1) % 4;
+		if (action == "skill") prof.bot_skill = (prof.bot_skill + 1) % 3;
+		prof.save_settings();
+		if (@nc != null) nc.apply_offline_settings(prof);
+	}
+}
+
+void run_requests(NetClient@ nc, const string&in selected = "") {
+	if (@nc.offline == null || is_pk_map(nc.current_map_slug)) return;
+	string target = selected;
+	if (target == "") {
+		menu m;
+		init_std_menu(m, "Requests. " + count_favours(nc.favours) + " of 8 complete. Help all eight survivors for 35 bonus coins.");
+		for (uint i = 0; i < favour_people.length(); i++) {
+			PlayerSession@ person = nc.offline.ctx.find_session_by_name(favour_people[i]);
+			if (@person == null) continue;
+			string location = nc.offline.ctx.player_map(person).map.name;
+			string state = (nc.favours & (1 << i)) != 0 ? "done" : (nc.count_inv(favour_goods[i]) >= favour_qty[i] ? "ready to deliver" : "open");
+			m.add_item(person.name + ", " + location + ", " + state + ". " + favour_qty[i] + " " + find_item(favour_goods[i]).name, person.name);
+		}
+		m.add_item("Back", "__back");
+		target = choose_field_item(m, nc);
+	}
+	int idx = favour_people.find(target);
+	if (idx < 0 || @nc.offline == null) return;
+	uint i = uint(idx);
+	PlayerSession@ person = nc.offline.ctx.find_session_by_name(target);
+	if (@person == null) return;
+	if ((nc.favours & (1 << i)) != 0) { say(target + ". " + (favour_thanks[i]), true); return; }
+	menu action;
+	string text = favour_requests[i];
+	init_std_menu(action, target + ". " + text);
+	string item = find_item(favour_goods[i]).name;
+	int have = nc.count_inv(favour_goods[i]);
+	action.add_item("Request. " + favour_qty[i] + " " + item + ". You have " + have + ". Reward " + favour_pay[i] + " coins.", "request");
+	if (have >= favour_qty[i]) action.add_item("Hand over " + favour_qty[i] + " " + item + " to " + target, "deliver");
+	if (person.current_map == nc.current_map_slug) {
+		action.add_item("Track " + target + " if nearby", "track");
+		action.add_item("Ask " + target + " to come over and follow", "follow");
+	}
+	action.add_item("Ask where to meet", "where");
+	action.add_item("Back", "__back");
+	string id = choose_field_item(action, nc);
+	if (id == "request") { add_buffer(BUF_SOCIAL, text); say(text, true); }
+	if (id == "deliver") nc.send_control(pkt_3("EXP", "deliver", target));
+	if (id == "follow") nc.send_control(pkt_3("SOCIAL", "follow", target));
+	if (id == "where") nc.send_chat_pkt(pkt_4("CHAT", "pm", target, "Where are you?"));
+	if (id == "track") {
+		TrackerTarget@ rt = g_tracker.find_by_id(nc, "ent:p" + person.peer_id, TRACKER_MAX_DIST);
+		if (@rt != null) { g_tracker.set_target(nc, rt); g_tracker.read_tracked(nc); }
+		else say(target + " is out of range. Try asking them to follow you.", true);
+	}
+}
+
+// The menu uses the same private conversation and server checks as typed requests.
+string select_survivor(NetClient@ nc, bool walk) {
+	if (@nc.offline == null || is_pk_map(nc.current_map_slug)) return "";
+	menu people;
+	init_std_menu(people, (walk ? "Guided walk." : "Supply pickups.") + " Choose a survivor within 25 steps.");
+	for (uint i = 0; i < favour_people.length(); i++) {
+		PlayerSession@ p = nc.offline.ctx.find_session_by_name(favour_people[i]);
+		if (@p == null || @p.survivor == null || nc.silenced(p.name) || p.current_map != nc.current_map_slug) continue;
+		double d = get_3d_distance(nc.my_x, nc.my_y, nc.my_z, p.x, p.y, p.z);
+		if (@nc.offline.ctx.walk != null && nc.offline.ctx.walk.guide == p.name) continue;
+		if (p.survivor.order == "" && d > 25) continue;
+		if (walk && (p.survivor.order != "" || abs(nc.my_z - p.z) > 1)) continue;
+		string info = p.survivor.order == "" ? "available" : p.survivor.task;
+		if (!walk && p.survivor.order == "" && p.survivor.next_pickup > nc.offline.elapsed.elapsed + 1) info = "resting";
+		people.add_item(p.name + ", " + round_coord(d) + " steps, " + info, p.name);
+	}
+	if (people.item_count == 0) { say("No survivors in reach. Ask a survivor to follow you first.", true); return ""; }
+	people.add_item("Back", "__back");
+	return choose_field_item(people, nc);
+}
+
+void run_walk_menu(NetClient@ nc, const string&in selected = "") {
+	if (@nc.offline == null || is_pk_map(nc.current_map_slug)) return;
+	WalkingTrip@ w = nc.offline.ctx.walk;
+	string target = @w != null ? w.guide : selected;
+	if (target == "") target = select_survivor(nc, true);
+	if (@nc.offline == null || favour_people.find(target) < 0 || nc.silenced(target)) return;
+	menu m;
+	if (@w != null) {
+		init_std_menu(m, target + " is guiding you to " + w.label + ".");
+		m.add_item("Ask for remaining distance", "How far to go?");
+		m.add_item("Track my guide again", "track");
+		m.add_item("Stop this walk", "Stop guiding");
+	} else {
+		init_std_menu(m, "Where should " + target + " take you? Destinations on this level within 75 steps.");
+		PlayerSession@ human = nc.offline.player;
+		MapInstance@ mi = nc.offline.ctx.player_map(human);
+		for (uint i = 0; i < guide_kinds.length(); i++) {
+			WalkingTrip@ route = find_walk(mi, human, guide_kinds[i]);
+			if (@route == null || walk_arrived(route, mi, human)) continue;
+			m.add_item(route.label + ", " + talk_direction(human, route.x, route.y), "Lead me to " + route.label);
+		}
+		if (m.item_count == 0) { say("There are no other destinations on this level in reach.", true); return; }
+	}
+	m.add_item("Back", "__back");
+	string id = choose_field_item(m, nc);
+	if (id == "" || @nc.offline == null || nc.silenced(target)) return;
+	if (@w != @nc.offline.ctx.walk) { say("The walk changed. Open the menu again.", true); return; }
+	if (id == "track" && @w != null) { w.tracking_started = false; return; }
+	nc.send_chat_pkt(pkt_4("CHAT", "pm", target, wire_escape(id)));
+}
+
+void run_pickup_menu(NetClient@ nc, const string&in selected = "") {
+	if (@nc.offline == null || is_pk_map(nc.current_map_slug)) return;
+	string target = selected;
+	if (target == "") target = select_survivor(nc, false);
+	if (@nc.offline == null || favour_people.find(target) < 0 || nc.silenced(target)) return;
+	PlayerSession@ bot = nc.offline.ctx.find_session_by_name(target);
+	if (@bot == null || @bot.survivor == null) return;
+	SurvivorMind@ b = bot.survivor;
+	menu goods;
+	if (b.order != "") {
+		init_std_menu(goods, target + " is " + b.task + ".");
+		goods.add_item("Ask for delivery status", "Delivery status");
+		goods.add_item("Cancel pickup", "Cancel pickup");
+	} else {
+		if (bot.current_map != nc.current_map_slug || get_3d_distance(nc.my_x, nc.my_y, nc.my_z, bot.x, bot.y, bot.z) > 25) {
+			say("Come within 25 steps of " + target + " or ask them to follow you.", true);
+			return;
+		}
+		uint64 now = nc.offline.elapsed.elapsed + 1;
+		if (now < b.next_pickup) { say(target + " can go again in " + int((b.next_pickup - now + 999) / 1000) + " seconds.", true); return; }
+		MapInstance@ mi = nc.offline.ctx.player_map(bot);
+		init_std_menu(goods, target + " will collect one harvest and leave the last one for you.");
+		for (uint i = 0; i < fetch_materials.length(); i++) {
+			string id = fetch_materials[i];
+			int source = fetch_source(mi, bot, id);
+			if (source < 0) continue;
+			ResourceNode@ n = mi.nodes[uint(source)];
+			goods.add_item(item_name(id) + ", you have " + nc.count_inv(id) + ", source at " + round_coord(n.x) + ", " + round_coord(n.y), "Fetch " + item_name(id));
+		}
+		if (goods.item_count == 0) { say("No spare harvests near " + target + ".", true); return; }
+	}
+	goods.add_item("Back", "__back");
+	string request = choose_field_item(goods, nc);
+	if (request != "" && @nc.offline != null && !nc.silenced(target))
+		nc.send_chat_pkt(pkt_4("CHAT", "pm", target, wire_escape(request)));
+}
+
+void run_expeditions(NetClient@ nc, ClientProfile@ prof) {
+	if (!nc.expeditions) { say(prof.key_hint("This server does not offer expeditions. {landmarks} still opens local landmarks."), true); return; }
+	if (is_pk_map(nc.current_map_slug)) { run_pk_menu(nc); return; }
+	menu m;
+	bool safe = nc.map_loaded && nc.map.is_safe_at(nc.my_x, nc.my_y, nc.my_z) && outpost_ids.find(nc.current_map_slug) >= 0;
+	init_std_menu(m, "Expeditions. " + nc.current_map_name + (safe ? ". At a safe outpost." : ". Return to a safe outpost for travel or trade."));
+	m.add_item("PK arenas", "pk");
+	m.add_item("Travel between outposts", "travel");
+	m.add_item("Landmarks and signal trails", "map");
+	if (@nc.offline != null) m.add_item("Requests from survivors. " + count_favours(nc.favours) + " of 8 complete", "requests");
+	if (!nc.is_guest) {
+		m.add_item("Field journal", "journal");
+		m.add_item("Buy supplies, " + nc.coins + " coins", "buy");
+		m.add_item("Sell from backpack", "sell");
+	}
+	m.add_item("Out of character chat", "ooc");
+	if (@nc.offline != null) m.add_item("Bot chat and difficulty", "bots");
+	m.add_item("Back", "__back");
+	string id = choose_field_item(m, nc);
+	if (id == "map") run_landmarks(nc);
+	if (id == "requests") run_requests(nc);
+	if (id == "journal") run_journal_menu(nc);
+	if (id == "bots") run_bot_options(prof, nc);
+	if (id == "ooc") run_modal_chat_input(nc, "", true);
+	if (id == "pk") run_pk_menu(nc);
+	if (id == "travel") run_outpost_menu(nc);
+	if (id == "sell" || id == "buy") {
+		if (!safe) say(prof.key_hint("Return to an outpost to trade. Press {landmarks} for directions."), true);
+		else run_market_menu(nc, id == "sell");
+	}
+}
+
+void run_field_help(NetClient@ nc, ClientProfile@ prof) {
+	menu m;
+	init_std_menu(m, "Controls. Browse by topic or select your custom key list.");
+	m.add_item(prof.key_hint("Walking. {move_fwd} forward, {move_back} back, {step_left} and {step_right} sidestep. Shift to sprint. {turn_left} and {turn_right} turn, Shift for smooth turns. {jump} jumps. {climb_up} and {climb_down} climb."), "walk");
+	if (prof.arrow_layout) {
+		m.add_item(prof.key_hint("Arrow travel. Shift {step_left} or Shift {step_right} turns one step. Shift {move_back} turns around. Shift {move_fwd} sprints. {jump} jumps."), "arrows");
+		m.add_item(prof.key_hint("Vital signs. {vitals} health, {hydration} hydration, {food} food, {energy} energy and {warmth} warmth. Shift {vitals} reads everything. Higher is better."), "meters");
+	}
+	m.add_item(prof.key_hint("Exploration. {coords} for coordinates, {compass} compass, {vitals} vitals. {interact} to interact, gather, use a portal or light a signal. {expeditions} for travel, trade and arenas. {journal} reads the journal."), "go");
+	m.add_item(prof.key_hint("Navigation. {landmarks} for landmarks and signal trails. {face} faces the target. {trk_read} describes it. {sonar} for sonar. {target} tracks the nearest player. Shift {target} tracks wildlife."), "navigate");
+	m.add_item(prof.key_hint("Tracking. Use {trk_next} and {trk_prev} to browse. Add Control to switch categories. {trk_track} starts tracking, Shift {trk_track} stops. {toggle_beacons} toggles beacons."), "track");
+	m.add_item(prof.key_hint("Hands and equipment. {inventory} for inventory. Assign with Left or Right Arrow. {hand_left} or {hand_right} selects or stows. {use_hand} uses an item. {craft} crafts, {build} builds. {repair} repairs, {lock} locks. Control Delete demolishes."), "pack");
+	m.add_item(prof.key_hint("Fishing. Make or buy a rod. Stand by water. Hold the rod, press {use_hand} to cast, keep still. Press {use_hand} again within three seconds of the bite."), "fish");
+	m.add_item(prof.key_hint("Fighting. Hold {attack} to attack and {block} to guard. In an arena, {hand_left} sword, {hand_right} bow, {spear} spear. {score} for score. {expeditions} to leave."), "fight");
+	m.add_item(prof.key_hint("People. {who} lists players, {who_near} nearby, {social} player actions and whispers. {ooc} opens OOC, Shift {ooc} reviews it. {chat} opens general chat. Control {ooc} starts a slash command. Type help after the slash."), "people");
+	m.add_item(prof.key_hint("Speech. {buf_prev} and {buf_next} switch channels. {buf_up} and {buf_down} read older and newer messages. Control M mutes the selected channel. Control C copies a message. {copy_last} copies last speech. Control R or {repeat_spoken} repeats."), "speech");
+	m.add_item(prof.key_hint("Session. {uptime} uptime, {ping} ping, {motd} announcements, {map_builder} builder, {staff_panel} staff. F10 or Escape for pause and settings."), "session");
+	if (@nc.offline != null) {
+		m.add_item("Offline. Control S saves. F10 pauses the game. Your character also saves every ten seconds and when leaving a session.", "save");
+		m.add_item(prof.key_hint("Offline arenas. Shift {face} keeps you facing a tracked rival. Turning by hand or pressing Shift {face} again stops the assist. Walls interrupt it."), "turn");
+		m.add_item(prof.key_hint("Bot chat. Press {ooc} and say Mira, follow me. Ask about supplies, type quiz for three questions or ask for a hint. Adjust bot chat in Settings."), "bots");
+		if (!is_pk_map(nc.current_map_slug)) m.add_item("Guided walk. Say Mira, lead me to the water or press Enter to choose a destination.", "walk_guide");
+	}
+	m.add_item(prof.key_hint("Keyboard practice. Shift {help} in the world reads the next key you press without using it. Escape exits practice."), "practice");
+	m.add_item(prof.key_hint("Survey. {scan} lists nearby targets. Space plays their position. Enter tracks. Shift {scan} explores terrain with the arrows and Page keys. Home centers, Enter sets a marker."), "survey");
+	if (nc.field_actions) {
+		m.add_item(prof.key_hint("Reach. Shift {interact} chooses a particular object. Drink or fill a flask by water. Add wood to a fire. With both hands empty, {use_hand} interacts."), "reach");
+		m.add_item(prof.key_hint("Pack. Tab changes categories. Space reads details. Shift Enter opens actions. Shift {inventory} finds item sources and recipes. {spear} reads both hands. Shift {spear} manages them."), "gear");
+		m.add_item(prof.key_hint("Quick slots. In the pack, digits 4 through 0 assign seven slots. Shift with a digit clears it. In play, {belt_0}, {belt_1}, {belt_2}, {belt_3}, {belt_4}, {belt_5} and {belt_6} select these items. Hold Shift to check a slot."), "quick");
+		m.add_item(prof.key_hint("Combining. Hold materials, then {combine} for matching recipes. Shift {combine} swaps hands. Shift {craft} lists ready recipes. Space explains costs. Shift Enter chooses a quantity."), "recipes");
+		m.add_item(prof.key_hint("Camp. Make reed cord from two river reeds. Weave a net or a mat. Use {rest} to rest in shelter or at a fire. Stay fed, warm and hydrated. Move to stand."), "rest");
+		m.add_item(prof.key_hint("Nets. Stand by water and use {use_hand} with a cast net. Wait for the splash, then use {use_hand} again within six seconds. Shift {who_near} opens gestures."), "net");
+	}
+	m.add_item("Chat editor. Tab completes a name or command. Shift Up or Down reviews incoming messages. F2 switches review channels. Control Enter sends a public line and keeps the editor open.", "edit");
+	m.add_item("My current keyboard assignments", "keys");
+	if (@nc.offline != null && !is_pk_map(nc.current_map_slug))
+		m.add_item(prof.key_hint("Supply pickups. Ask a nearby survivor to collect one harvest. Press Enter to choose or use {ooc} and say Mira, fetch reeds."), "pickup");
+	m.add_item("Back", "__back");
+	string id = choose_field_item(m, nc);
+	if (id == "walk_guide") {
+		run_walk_menu(nc);
+	} else if (id == "pickup") {
+		run_pickup_menu(nc);
+	} else if (id == "keys") {
+		menu keys;
+		init_std_menu(keys, "Current keys. Change them in settings.");
+		for (uint i = 0; i < prof.keybinds.length(); i++) {
+			KeyBind@ k = prof.keybinds[i];
+			keys.add_item(k.label + ", " + prof.binding_name(k.action), "" + i);
+		}
+		keys.add_item("Back", "__back");
+		choose_field_item(keys, nc);
+	} else if (id != "") {
+		string help = m.get_item_text(m.focused_item);
+		say(help, true);
+		add_buffer(BUF_SYSTEM, help);
+	}
+}

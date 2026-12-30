@@ -1,32 +1,39 @@
-# Audio Design & Mix Specification — Wildlands Online
+# Sound library and spatial audio
 
-## 1. Hard Rules (Engine-Verified for NVGT `0.90.0-dev`)
-1. **Never use pitch for elevation or distance**: Height uses real `Z` passed to 3D positioning (`sound.set_position_3d`).
-2. **NVGT Volume Boundary**: NVGT's default `g_audio_engine` uses `PERCENTAGE_ATTRIBUTES` (`sound.volume` and `mixer.volume` expect decibels `0.0..-100.0`, `sound.pitch` expects percentage `100.0`). All game code & settings operate in intuitive linear gain `[0.0 .. 1.0]` and convert once at the boundary via `linear_to_db(gain)`.
-3. **Patched Float-Precision `sound_pool.nvgt`**: Vendored in `src/client/includes/sound_pool.nvgt` with float distance calculations (eliminating near-field pan stepping) and **behind-only** `behind_pitch_decrease = 3.0` (`true_pos.y < -0.35`, never `z < 0`).
-4. **Listener First, Then Sources**: Every client frame updates listener `(x, y, z, facing)` before updating spatialized pool/entity slots.
-5. **Wall Occlusion**: When line-of-sight between listener and a world/actor sound crosses a closed wall or closed door, apply an `audio_low_pass_filter` (cutoff ~`750 Hz`) and `-6 dB` attenuation.
-6. **Real Recordings Only**: Zero synthesized sine-wave/beep placeholders. Every sound is sourced from real CC0/permissive audio, byte-verified, deduplicated, loudness-normalized via `ffmpeg`, and checked at startup against `sounds/manifest.txt`.
+## Using the recordings
 
-## 2. Seven-Layer Priority Mix & Ducking
+The Windows game reads the supplied library directly from **client/banks/sounds-00.dat** through **sounds-32.dat**. These are independent NVGT pack files. Extract the repository once and leave the banks in place. The executable makes no call to an audio download service. It also recognises a single `sounds.dat` beside the executable or in its parent folder if there are no banks.
 
-| Priority | Layer | Mixer Gain Default | Contents | Ducking Behavior |
-|---|---|---|---|---|
-| 1 | **Speech** | `1.0` | Screen reader / TTS announcements | Ducks Threat/World/Ambience/Music lightly (`-3 dB`) while speaking if enabled |
-| 2 | **Self** | `0.85` | Own footsteps, heartbeat, shiver, stomach, inventory clicks, UI cues | Never occluded |
-| 3 | **Threat** | `0.80` | Predator growls, attack windups, incoming arrows, combat hits | Cuts through World/Ambience |
-| 4 | **Actors** | `0.65` | Other players' footsteps, swings, building, chatter cues | 3D spatial + occluded |
-| 5 | **World** | `0.60` | Doors, wood chopping, mining, campfires, chests, falling trees | 3D spatial + occluded |
-| 6 | **Ambience** | `0.30` | Zone forest wind, river flow, rain, night crickets | Looping, smooth crossfade |
-| 7 | **Music** | `0.35` | Optional menu/wilderness theme (off-able) | Ducks lowest |
+The 33 banks contain **7,985 recordings** and **four small metadata files**. The browser lists only the recordings. This separate collection was supplied for distribution with this build. The source and licence information for the older built-in sounds in `client/sounds` applies to those files only.
 
-## 3. Required Asset Catalog (`sounds/`)
-- **ui/**: `menu_move`, `menu_select`, `menu_back`, `menu_wrap`, `menu_edge`, `menu_open`, `inv_open`, `inv_close`, `slider_tick`, `error`, `key_click`, `key_backspace`, `chat_open`, `chat_close`, `chat_send`, `msg_chat`, `msg_pm`, `msg_social`, `notify_friend`
-- **steps/**: `grass_1..3`, `dirt_1..3`, `stone_1..3`, `wood_1..3`, `sand_1..3`, `water_1..3`, `jump`, `land_soft`, `land_hard`, `wall_bump_wood`, `wall_bump_stone`
-- **survival/**: `chop_wood`, `tree_fall`, `mine_stone`, `forage_berry`, `water_scoop`, `drink`, `eat`, `bandage`, `craft_ok`, `campfire_ignite`, `campfire_loop`, `heartbeat`, `shiver`
-- **builder/**: `build_place`, `build_repair`, `build_break`, `door_open`, `door_close`, `door_locked`, `chest_open`, `chest_close`, `beacon_ping`
-- **combat/**: `swing_melee`, `hit_flesh`, `hit_block`, `whiff`, `bow_draw`, `bow_release`, `arrow_fly`, `hurt`, `death`, `respawn`, `duel_start`
-- **wildlife/**: `wolf_growl`, `wolf_attack`, `wolf_hurt`, `bear_roar`, `deer_call`, `rabbit_rustle`
-- **ambience/**: `forest_day`, `forest_night`, `river_loop`, `rain_loop`, `settlement_hearth`, `wind_gust`
-- **multi/**: `player_join`, `player_leave`, `connect_ok`, `disconnect`, `level_up`, `countdown_tick`
-- **music/**: `menu_theme` (calm acoustic ambient loop, CC0)
+- Start **Learn Game Sounds** from the main menu or pause screen and select the library. You can also open it in **Settings**. Search part of a filename, use the arrows to browse results and press **Enter** to preview a recording. Results are paged in groups of 60. The menu music fades out during previews.
+- **Settings** lets you select the sound pack, the built-in cues and several menu music choices including silence. The library remains searchable even with built-in gameplay sounds selected.
+- Gameplay uses cue names. `client/includes/sound_library.nvgt` maps 184 cues to available recordings. Variants rotate for steps, weather, animals and actions. Missing cues fall back individually to the built-in library. Extra recordings are available for preview without being triggered during play.
+- The server sends a cue identifier and position. Only the local client resolves it to a recording. A remote map cannot name an arbitrary entry in a bank.
+
+The cast net, resting and standing, hand tools, gestures, survey and cursor all have dedicated cues. Cooking over a fire distinguishes boiling from grilling. Reeds, herbs, wood, shells, fruit and stone have different gathering sounds. A walking guide whistles from their actual position when they wait. A built fire stops looping when it goes out and begins again when relit. Adding fuel to a burning fire leaves its loop running.
+
+## Mix and direction
+
+| Layer | Default | Examples |
+| --- | ---: | --- |
+| Speech | 100% | Screen reader or TTS |
+| Self | 85% | Your steps, controls, hand selection and fishing bite |
+| Threat | 95% | Predator warnings and hits |
+| Actors | 85% | Nearby footsteps and attacks |
+| World | 85% | Doors, tools and beacons |
+| Ambience | 65% | Fire, weather, wind and water |
+| Music | 45% | Menu themes |
+
+When speech ducking is enabled, speech reduces the actor and world layers to 78% of their selected gain and ambience and music to 52%. The self and threat layers keep their set levels. Mixer gains are converted to NVGT decibels at the audio boundary.
+
+The listener uses X, Y, Z and facing. The pool supports HRTF, wall occlusion and distance attenuation. A cue behind a wall has reduced gain and a low-pass filter. The map can override ambience and room reverb. Continuous sounds stream. Map emitters fade in the outer quarter of the range set by the map author. Beacon and portal cues pulse every five seconds when in range. F6 toggles these pulses independently of active tracking.
+
+## Building and verifying the library
+
+The distributed banks are ready to use. To package another authorised folder, use an empty destination and absolute paths. The packer checks every byte against the source before publishing each bank. Re-run the command with `--verify` to check existing banks without rewriting them. For a single local pack, omit `--banks` and supply a new path ending in `.dat`.
+
+```powershell
+nvgt tools/build_sound_pack.nvgt -- "D:\Audio\sounds" "D:\Build\banks" --banks
+nvgt tools/build_sound_pack.nvgt -- "D:\Audio\sounds" "D:\Build\banks" --banks --verify
+```

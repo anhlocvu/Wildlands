@@ -1,0 +1,70 @@
+// Three short, screen-reader-friendly exchanges. The host and the answer
+// key live in the current channel only. Other conversation can carry on.
+const string[][] camp_questions = {
+	{"Which tree bears cones?", "Birch", "Spruce", "Oak", "1"},
+	{"How many strings on a standard violin?", "Four", "Five", "Six", "0"},
+	{"Which direction is 270 degrees on a compass?", "East", "South", "West", "2"},
+	{"Which animal uses echolocation?", "Bat", "Wolf", "Hare", "0"},
+	{"Which is known as the red planet?", "Venus", "Mars", "Saturn", "1"},
+	{"What metal is liquid at room temperature?", "Iron", "Gold", "Mercury", "2"},
+	{"Which instrument usually has valves?", "Trumpet", "Piano", "Guitar", "0"},
+	{"What score wins a PK round early?", "Three", "Five", "Seven", "1"},
+	{"Who's the valley cook?", "Mira", "Lin", "Otis", "2"},
+	{"What does a fishing rod need besides wood?", "Reeds", "Iron", "Leather", "0"},
+	{"Where is the lighthouse by the sea?", "Lantern Marsh", "Saltwind Harbour", "Dune Watch", "1"},
+	{"How many legs does a spider have?", "Four", "Six", "Eight", "2"},
+	{"What's next in the Fibonacci sequence, 1, 1, 2, 3, 5?", "Eight", "Nine", "Ten", "0"},
+	{"You're facing south. Which way is left?", "North", "East", "West", "1"},
+	{"Which place is in the mountains?", "Sunscar Basin", "Cinder Vault", "Frostline Pass", "2"}
+};
+
+string quiz_question(TalkMemory@ memory) {
+	const string[]@ q = camp_questions[uint(memory.questions[0])];
+	return "Question " + (4 - memory.questions.length()) + " of 3. "
+		+ q[0] + " A, " + q[1] + ". B, " + q[2] + ". C, " + q[3] + ".";
+}
+
+int quiz_choice(TalkMemory@ memory, const string&in words) {
+	if (memory.questions.length() == 0) return -1;
+	string input = words.trim_whitespace();
+	const string[]@ q = camp_questions[uint(memory.questions[0])];
+	string[] letters = {"a", "b", "c"};
+	for (uint i = 0; i < 3; i++) {
+		if (input == letters[i] || input == "" + (i + 1) || words == talk_words(q[i + 1]) ||
+			input == "answer " + letters[i]) return int(i);
+	}
+	return -1;
+}
+
+string quiz_reply(TalkMemory@ memory, PlayerSession@ bot, const string&in words, int choice, uint64 now) {
+	if (mentions(words, {"stop quiz", "end quiz", "quit quiz", "cancel"})) {
+		memory.questions.resize(0);
+		return "Let's leave it there. Say quiz to play again.";
+	}
+	if (memory.questions.length() == 0) {
+		memory.host = bot.name;
+		memory.score = 0;
+		int[] bag;
+		for (uint i = 0; i < camp_questions.length(); i++) bag.insert_last(int(i));
+		for (int i = 0; i < 3; i++) {
+			uint pick = uint(random(0, int(bag.length()) - 1));
+			memory.questions.insert_last(bag[pick]);
+			bag.remove_at(pick);
+		}
+		memory.answer_by = now + 120000;
+		return "Answer A, B or C. " + quiz_question(memory);
+	}
+	memory.answer_by = now + 120000;
+	if (choice < 0) return quiz_question(memory);
+	const string[]@ q = camp_questions[uint(memory.questions[0])];
+	int key = safe_int(q[4], 0, 2, 0);
+	string result;
+	if (key == choice) {
+		memory.score++;
+		result = "Correct! ";
+	} else result = "It was " + q[uint(1 + key)] + ". ";
+	memory.questions.remove_at(0);
+	if (memory.questions.length() > 0) return result + quiz_question(memory);
+	return result + memory.score + " out of 3. " +
+		(memory.score == 3 ? "Perfect round!" : "Type quiz to play again.");
+}

@@ -1,0 +1,180 @@
+// In-process conversation. Topic memory and queued messages belong to one
+// offline world. No player text is sent to a service or put into canned lines.
+#include "survivors.nvgt"
+
+string talk_words(const string&in raw) {
+	string s = raw.lower();
+	string[] punctuation = {".", ",", "?", "!", "@", ":", ";", "(", ")", "-", "/", "_", "'", "\""};
+	for (uint i = 0; i < punctuation.length(); i++) s = s.replace(punctuation[i], " ", true);
+	while (s.find("  ") >= 0) s = s.replace("  ", " ", true);
+	return " " + s.trim_whitespace() + " ";
+}
+
+bool mentions(const string&in line, const string[]@ words) {
+	for (uint i = 0; i < words.length(); i++) if (line.find(" " + words[i] + " ") >= 0) return true;
+	return false;
+}
+
+string talk_topic(const string&in words) {
+	string walk = guide_topic(words);
+	if (walk != "") return walk;
+	if (mentions(words, {"quiz", "trivia", "ask me a question", "quiz me"})) return "quiz";
+	if (mentions(words, {"do you remember", "what do i like", "my favourite", "my favorite", "remember me"})) return "recall";
+	if (mentions(words, {"keys", "keyboard", "controls", "keybindings", "keybinds", "commands", "hotkeys", "shortcuts"})) return "keys";
+	if (mentions(words, {"save", "autosave", "save game", "saving"})) return "save";
+	if (mentions(words, {"how are things", "how was your day", "you okay", "how are you", "how s it going", "you alright"})) return "mood";
+	if (mentions(words, {"i m good", "i m fine", "i am fine", "doing well", "pretty good", "great thanks", "amazing", "feeling good"})) return "happy";
+	if (mentions(words, {"i m tired", "rough day", "i m sad", "not great", "bad day", "not so good", "exhausted"})) return "tired";
+	if (mentions(words, {"weekend", "saturday", "sunday", "tonight", "friday"})) return "weekend";
+	if (mentions(words, {"film", "movie", "movies", "series", "tv", "podcast", "tv show", "cinema"})) return "cinema";
+	if (mentions(words, {"work today", "at work", "study", "school", "college", "homework"})) return "work";
+	if (mentions(words, {"favourite food", "favorite food", "pizza", "sushi", "pasta", "tacos", "dinner", "lunch", "breakfast"})) return "dinner";
+	if (mentions(words, {"haha", "hahaha", "hehe", "lol", "lmao", "hahah", "rofl"})) return "laugh";
+	if (mentions(words, {"jazz", "metal", "hardrock", "pop", "hip hop", "hiphop", "blues", "classical music", "i like rock", "music", "song", "band", "playlist"})) return "music";
+	if (mentions(words, {"no thanks", "nope", "no"})) return "no";
+	if (mentions(words, {"can i help", "need anything", "any work", "request", "favour", "favor", "errand", "job", "can i do for you", "need a hand"})) return "favour";
+	if (mentions(words, {"stop following", "stay here", "wait here", "leave me alone", "stop following me"})) return "stay";
+	if (mentions(words, {"follow me", "come with me", "join me", "walk with me", "come here", "tag along"})) return "follow";
+	if (mentions(words, {"where are you", "where r u", "your position", "your location"})) return "location";
+	if (mentions(words, {"where am i", "lost", "my position", "my location"})) return "lost";
+	if (mentions(words, {"what are you doing", "what s up", "busy", "what are you up to"})) return "activity";
+	if (mentions(words, {"who are you", "who r u", "bot", "bots"})) return "identity";
+	string pickup = fetch_topic(words);
+	if (pickup != "") return pickup;
+	if (mentions(words, {"give me food", "share food", "some berries", "can i have a berry"})) return "share";
+	if (mentions(words, {"gg", "ggs", "good game", "well played", "wp"})) return "gg";
+	if (mentions(words, {"what can i make", "what can i craft", "ready recipes", "what can i build", "craft right now"})) return "ready";
+	if (mentions(words, {"hands", "left hand", "right hand", "holding", "swap hands", "use both", "combine", "in my hand"})) return "hands";
+	if (mentions(words, {"quick slot", "quick slots", "shortcut bar", "belt", "hotbar", "bind an item"})) return "belt";
+	if (mentions(words, {"look around", "scan", "nearby", "what s here", "surroundings", "terrain", "what is here"})) return "scan";
+	if (mentions(words, {"rest", "sleep", "sit down", "sit", "sleeping"})) return "rest";
+	if (mentions(words, {"inventory", "pack", "equipment", "backpack"})) return "gear";
+	if (mentions(words, {"gestures", "gesture", "clap", "whistle", "yawn"})) return "gesture";
+	string item_topic = field_topic(words);
+	if (item_topic != "") return item_topic;
+	if (mentions(words, {"cast net", "net", "nets"})) return "net";
+	if (mentions(words, {"shield", "buckler", "guard", "block"})) return "shield";
+	if (mentions(words, {"bow", "archer", "arrow", "arrows"})) return "bow";
+	if (mentions(words, {"fight", "fighting", "pk", "arena", "pvp", "battle", "duel", "duels", "swordfight"})) return "pk";
+	if (mentions(words, {"rod", "fishing rod"})) return "rod";
+	if (mentions(words, {"fish", "fishing", "bite", "fishes"})) return "fish";
+	if (mentions(words, {"water", "thirsty", "drink", "flask", "stream", "thirst"})) return "water";
+	if (mentions(words, {"warm", "cold", "freezing", "warmth", "coat", "chilly"})) return "cold";
+	if (mentions(words, {"food", "hungry", "eat", "cook", "cooking", "berries", "hunger"})) return "food";
+	if (mentions(words, {"heal", "health", "bandage", "fracture", "broke", "healing", "injured", "heal me"})) return "heal";
+	if (mentions(words, {"fuel", "add wood", "relight", "fire went out"})) return "fuel";
+	if (mentions(words, {"craft", "crafting", "build", "building", "fire", "campfire"})) return "build";
+	if (mentions(words, {"trade", "buy", "sell", "shop", "coins", "market", "money", "buying"})) return "trade";
+	if (mentions(words, {"wood", "tree", "trees", "driftwood"})) return "wood";
+	if (mentions(words, {"reeds", "reed"})) return "reeds";
+	if (mentions(words, {"stone", "rock", "rocks", "stones"})) return "stone";
+	if (mentions(words, {"iron", "iron ore", "mine", "pickaxe"})) return "iron";
+	if (mentions(words, {"quest", "journal", "signals", "signal", "beacons", "relay"})) return "signal";
+	if (mentions(words, {"rain", "night", "weather", "storm", "raining"})) return "weather";
+	if (mentions(words, {"travel", "map", "maps", "portal", "harbour", "saltwind", "pass", "vault", "basin", "marsh", "harbor", "gate"})) return "travel";
+	if (mentions(words, {"track", "tracker", "radar", "orientation", "waypoint", "landmarks", "sonar"})) return "tracker";
+	if (mentions(words, {"headphones", "audio", "sound", "sounds", "volume"})) return "sound";
+	if (mentions(words, {"coffee", "tea", "hot chocolate"})) return "coffee";
+	if (mentions(words, {"games", "game", "gaming", "playing"})) return "games";
+	if (mentions(words, {"joke", "jokes", "funny", "make me laugh"})) return "joke";
+	if (mentions(words, {"thanks", "thx", "thank you", "ty", "cheers"})) return "thanks";
+	if (mentions(words, {"bye", "later", "gn", "goodnight", "see you", "goodbye"})) return "bye";
+	if (mentions(words, {"new", "newbie", "help", "start", "tips", "beginner", "first time"})) return "help";
+	if (mentions(words, {"hi", "hey", "hello", "yo", "sup", "hiya", "good morning", "good evening", "greetings"})) return "hello";
+	if (mentions(words, {"what else", "tell me more", "more", "where", "how", "why", "yes", "ok", "yeah", "and then", "what next", "then what", "go on", "how so"})) return "more";
+	return "chat";
+}
+
+bool survivor_available(PlayerSession@ human, PlayerSession@ bot, const string&in scope) {
+	if (@bot == null || @bot.survivor == null || player_is_blocking(human, bot.name.lower())) return false;
+	if (scope == "local" || scope == "team") {
+		if (bot.current_map != human.current_map) return false;
+		if (get_3d_distance(bot.x, bot.y, bot.z, human.x, human.y, human.z) > EARSHOT_RADIUS) return false;
+	}
+	return true;
+}
+
+PlayerSession@ conversation_voice(ServerCtx@ ctx, PlayerSession@ human, const string&in words, const string&in topic,
+	const string&in scope, const string&in target, uint64 now) {
+	if (target != "") {
+		PlayerSession@ named = ctx.find_session_by_name(target);
+		return survivor_available(human, named, scope) ? named : null;
+	}
+	bool nearby = topic.starts_with("guide") || topic.starts_with("fetch") || topic == "follow" || topic == "stay" || topic == "share" || topic == "favour";
+	TalkMemory@ memory = ctx.channel_memory(scope);
+	bool recent = memory.recent(now);
+	PlayerSession@ best;
+	int highest = -10000;
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ bot = ctx.sessions[i];
+		if (@bot.survivor == null) continue;
+		bool addressed = words.find(" " + bot.name.lower() + " ") >= 0;
+		if (!survivor_available(human, bot, scope)) {
+			if (addressed) return null;
+			continue;
+		}
+		if (addressed) return bot;
+		if (scope == "ambient" && (bot.name == memory.speaker || now < bot.survivor.next_speak)) continue;
+		int weight = random(0, 15);
+		if (bot.current_map == human.current_map) weight += nearby ? 80 : 7;
+		if (@bot.arena != null) weight += topic == "pk" || topic == "gg" || topic == "bow" ? 13 : -9;
+		if ((topic == "fetch_cancel" || topic == "fetch_status") && bot.survivor.order != "") weight += 160;
+		if (topic.starts_with("guide") && @ctx.walk != null && ctx.walk.guide == bot.name) weight += 160;
+		if ((topic.starts_with("guide:") || topic.starts_with("fetch:")) && bot.survivor.follows == human.name) weight += 30;
+		if (topic == "stay" && bot.survivor.follows == human.name) weight += 100;
+		if (topic == "share" && get_2d_distance(human.x, human.y, bot.x, bot.y) <= 3 && bot.count_item("berries") > 0) weight += 20;
+		if (topic == "fish" && bot.name == "Jun") weight += 22;
+		if (topic == "food" && bot.name == "Otis") weight += 22;
+		if (topic == "trade" && bot.name == "Nell") weight += 22;
+		if (topic == "heal" && bot.name == "Lin") weight += 22;
+		if (topic == "cold" && bot.name == "Ivo") weight += 22;
+		if (topic == "iron" && bot.name == "Sable") weight += 22;
+		if (recent && bot.name == memory.speaker && (topic == memory.subject || topic == "more" || topic == "thanks" ||
+			topic == "chat" || topic == "no" || topic == "laugh" || topic == "happy" || topic == "tired" || topic == "recall")) weight += 60;
+		if (weight > highest) { highest = weight; @best = bot; }
+	}
+	return best;
+}
+
+void queue_talk(ServerCtx@ ctx, PlayerSession@ bot, const string&in scope, const string&in line, uint64 due, bool ambient = false) {
+	if (line == "" || @bot == null || ctx.conversations.length() >= 10) return;
+	PendingTalk msg;
+	msg.speaker = bot.name;
+	msg.scope = scope;
+	msg.text = strip_control_chars(@ctx.local_key_hint == null ? line : ctx.local_key_hint(line), MAX_CHAT_LEN);
+	msg.due = due;
+	msg.ambient = ambient;
+	ctx.conversations.insert_last(msg);
+	bot.survivor.next_speak = due + 12000;
+}
+
+string share_with_player(ServerCtx@ ctx, PlayerSession@ bot, PlayerSession@ human, uint64 now) {
+	if (@bot.arena != null || @human.arena != null) return "Can't pass snacks around in an arena.";
+	if (human.current_map != bot.current_map || get_3d_distance(bot.x, bot.y, bot.z, human.x, human.y, human.z) > 3 ||
+		ctx.player_map(bot).map.segment_occluded(bot.x, bot.y, bot.z + 1, human.x, human.y, human.z + 1))
+		return "Come a bit closer. I'm in " + ctx.player_map(bot).map.zone_name_at(bot.x, bot.y, bot.z) + ".";
+	if (bot.count_item("berries") <= (bot.survivor.order == "berries" ? bot.survivor.cargo : 0) || now < bot.survivor.next_gift) return "Saving the rest for the walk back.";
+	if (!human.add_item("berries", 1)) return "Your pack is full.";
+	bot.remove_item("berries", 1);
+	bot.survivor.next_gift = now + 45000;
+	ctx.send_inv(human);
+	ctx.send_sfx_to(human, "self", "world/trade.ogg", human.x, human.y, human.z);
+	return "There you go. One more berry in your pack.";
+}
+
+string companion_order(ServerCtx@ ctx, PlayerSession@ bot, PlayerSession@ human, bool follow) {
+	if (@bot.arena != null || @human.arena != null) return "Staying in the arena for this match.";
+	if (@ctx.walk != null && ctx.walk.guide == bot.name) end_walk(ctx);
+	if (!follow) {
+		bot.survivor.follow("");
+		bot.input_mask = 0;
+		return "All right, back to my rounds.";
+	}
+	if (bot.current_map != human.current_map) return "Meet me on my map first. I'm in " + ctx.player_map(bot).map.name + ".";
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		SurvivorMind@ b = ctx.sessions[i].survivor;
+		if (@b != null && b.follows == human.name) b.follow("");
+	}
+	bot.survivor.follow(human.name);
+	return "I'll follow you. Say stay here to send me back.";
+}

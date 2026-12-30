@@ -1,0 +1,58 @@
+// Timer values are relative to one running process. Store only time left.
+// In an arena, record the saved character at camp instead of the temporary
+// health, direction and loadout used by a fighter.
+#include "state.nvgt"
+
+void save_offline_condition(ServerCtx@ ctx, PlayerSession@ ps, uint64 now) {
+	LocalCondition@ s = ps.account.local;
+	ArenaVisit@ a = ps.arena;
+	s.hp = @a != null ? a.hp : ps.hp;
+	s.stamina = @a != null ? a.stamina : ps.stamina;
+	s.hunger = @a != null ? a.hunger : ps.hunger;
+	s.thirst = @a != null ? a.thirst : ps.thirst;
+	s.warmth = @a != null ? a.warmth : ps.warmth;
+	s.facing = @a != null ? a.facing : ps.facing;
+	uint64 until = @a != null ? a.fracture_until_ms : ps.fracture_until_ms;
+	s.fracture_ms = until > now ? int(until - now) : 0;
+	s.rain = ctx.is_raining;
+	s.day_second = ctx.cycle_sec;
+	s.weather_ms = ctx.next_weather_ms > now ? int(ctx.next_weather_ms - now) : 0;
+	s.companion = "";
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ bot = ctx.sessions[i];
+		if (@bot.survivor != null && bot.survivor.follows == ps.name && !ps.account.has_blocked(bot.name.lower())) {
+			s.companion = bot.name;
+			break;
+		}
+	}
+}
+
+void restore_offline_condition(ServerCtx@ ctx, PlayerSession@ ps) {
+	LocalCondition@ s = ps.account.local;
+	ps.hp = s.hp; ps.stamina = s.stamina;
+	ps.hunger = s.hunger; ps.thirst = s.thirst; ps.warmth = s.warmth;
+	ps.facing = s.facing;
+	ps.fracture_until_ms = uint64(s.fracture_ms);
+	ctx.is_raining = s.rain;
+	ctx.cycle_sec = s.day_second;
+	ctx.is_night = ctx.cycle_sec >= 720;
+	ctx.next_weather_ms = uint64(s.weather_ms);
+	// A save on a staircase is valid even between two floor levels.
+	MapInstance@ mi = ctx.player_map(ps);
+	if (@mi.map.find_stair_at(ps.x, ps.y, ps.account.last_z) != null) {
+		ps.z = ps.account.last_z;
+		ps.fall_start_z = ps.z;
+	}
+	ctx.send_control(ps, pkt_2("FACE", "" + ps.facing));
+	if (s.companion == "" || ps.account.has_blocked(s.companion.lower())) return;
+	PlayerSession@ bot = ctx.find_session_by_name(s.companion);
+	if (@bot == null || @bot.survivor == null || @bot.arena != null) return;
+	bot.survivor.follow(ps.name);
+	bot.current_map = mi.slug;
+	bot.x = ps.x; bot.y = ps.y; bot.z = ps.z;
+	bot.fall_start_z = ps.z;
+	bot.survivor.home_x = ps.x;
+	bot.survivor.home_y = ps.y;
+	bot.survivor.home = mi.slug;
+	ctx.send_speech(ps, MBUF_SOCIAL, false, bot.name + " is travelling with you.");
+}

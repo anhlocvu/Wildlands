@@ -61,16 +61,40 @@ bool fits_udp(const string&in payload) {
 	return payload.length() <= uint(MAX_UDP_PAYLOAD);
 }
 
-// Strip ASCII control chars from chat/input lines while preserving readable text.
-string strip_control_chars(const string&in s, uint max_len = MAX_CHAT_LEN) {
+// NVGT indexes strings by byte. Keep the line editor and the wire size
+// limit on UTF-8 boundaries, including for accented letters and emoji.
+bool continuation_byte(const string&in s, uint pos) {
+	return pos < s.length() && (character_to_ascii(s.substr(pos, 1)) & 192) == 128;
+}
+
+uint next_char(const string&in s, uint pos) {
+	if (pos < s.length()) pos++;
+	while (continuation_byte(s, pos)) pos++;
+	return pos;
+}
+
+uint previous_char(const string&in s, uint pos) {
+	if (pos > 0) pos--;
+	while (pos > 0 && continuation_byte(s, pos)) pos--;
+	return pos;
+}
+
+string clean_line(const string&in s, uint max_len) {
 	string res = "";
-	for (uint i = 0; i < s.length() && res.length() < max_len; i++) {
-		string ch = s.substr(i, 1);
-		uint8 b = character_to_ascii(ch);
-		if (b < 32 || b == 127) continue;
-		res += ch;
+	for (uint i = 0; i < s.length() && res.length() < max_len;) {
+		uint8 b = character_to_ascii(s.substr(i, 1));
+		uint end = next_char(s, i);
+		if (b >= 32 && b != 127) {
+			if (res.length() + end - i > max_len) break;
+			res += s.substr(i, end - i);
+		}
+		i = end;
 	}
-	return res.trim_whitespace();
+	return res;
+}
+
+string strip_control_chars(const string&in s, uint max_len = MAX_CHAT_LEN) {
+	return clean_line(s, max_len).trim_whitespace();
 }
 
 string non_empty_or_dash(const string&in s) {

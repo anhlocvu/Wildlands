@@ -1,0 +1,41 @@
+M|Frostline Pass|84|90|-16|30|snow|ambience/summit.ogg|0|1|1|auto
+S|Survey Lodge|40|13|0|0
+P|Snowfield|0|0|84|90|0|0|snow|floor|0|y|1
+Z|Whiteout Plain|0|0|84|90|-16|30|snow|ambience/summit.ogg|0|none
+Z|Survey Lodge|31|5|49|22|-1|5|wood|ambience/indoor_room.ogg|1|room
+Z|Frozen Lake|6|30|36|58|-1|4|ice|ambience/wind_gust.ogg|0|none
+Z|The Moraine|55|22|78|60|-1|4|gravel|ambience/summit.ogg|0|none
+Z|Snowbridge|34|62|50|87|7|24|ice|ambience/wind_gust.ogg|0|none
+P|Survey roof|31|5|49|22|6|6|wood|floor|1|y|1
+W|Lodge east|48|8|49|22|0|6|wood|1
+W|Lodge west|31|8|32|22|0|6|wood|1
+W|Lodge south wing|31|5|37|6|0|6|wood|1
+W|Eastern ridge|48|31|52|53|0|10|stone|1
+W|Crevasse lip|30|57|37|60|0|6|stone|1
+P|North ascent|38|46|44|62|0|8|stone|ramp|0|y|1
+P|Snowbridge|38|62|44|76|8|8|ice|floor|0|y|1
+P|Survey deck|33|76|50|86|8|8|metal|floor|0|y|1
+P|Ice ladder|46|80|48|82|0|8|metal|stairs|0|y|1
+L|Ice fishing hole|18|38|23|42|-4|0|deep|ambience/river_loop.ogg
+L|Glacier melt|60|12|68|28|-2|0|shallow|ambience/river_loop.ogg
+H|Blue ice fissure|24|50|26|53|0|2|9|1550|world/hazard_hit.ogg
+A|Lodge stove|survival/campfire_loop.ogg|43|14|0|16|0.55
+A|Radio tower|builder/beacon_ping.ogg|41|84|9|30|0.5
+A|Meltwater falls|ambience/falls.ogg|64|27|0|20|0.45
+D|Valley trail|38|6|42|9|0|3|wildlands_valley|51|63|0|180|0|world/portal_travel.ogg
+D|Cinder mine lift|67|45|71|49|0|3|cinder_vault|68|48|0|270|0|world/portal_travel.ogg
+D|Citadel sky bridge|34|80|36|83|8|11|skywatch_citadel|25|30|20|180|0|world/portal_travel.ogg
+R|tree|26|20|0|6|42
+R|tree|50|27|0|5|44
+R|rock|35|26|0|6|45
+R|rock|55|46|0|5|55
+R|iron_vein|56|35|0|6|60
+R|iron_vein|63|57|0|6|65
+R|herb_patch|30|17|0|4|50
+R|crystals|21|48|0|4|80
+R|crystals|39|79|8|3|78
+R|signal|41|84|8|1|20
+E|Snow hares|5|8|26|26|0|4|6200|4|rabbit|1|always
+E|Ice bears|7|47|24|69|0|4|13500|2|ice_bear|1|always
+E|Moraine wolves|58|31|80|62|0|4|9800|3|wolf|1|always
+E|Far ridge|49|65|77|86|0|5|8300|3|deer|1|always

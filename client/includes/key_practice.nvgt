@@ -1,0 +1,83 @@
+// Practice uses the same profile as gameplay but never dispatches actions.
+string key_lesson(ClientProfile@ p, int kc, bool shift, bool ctrl, bool arena = false) {
+	string name = (ctrl ? "Control " : "") + (shift ? "Shift " : "") + key_code_name(kc) + ". ";
+	if (kc == KEY_LSHIFT || kc == KEY_RSHIFT) return key_code_name(kc) + ". Hold to sprint or to change a command.";
+	if (kc == KEY_LCTRL || kc == KEY_RCTRL) return key_code_name(kc) + ". Hold for alternate commands.";
+	if (kc == KEY_UP) return name + (shift ? "Sprint forward." : "Walk forward.");
+	if (p.arrow_layout && shift && (kc == KEY_DOWN || kc == p.get_bind_key("move_back"))) return name + "Turn around.";
+	if (p.arrow_layout && shift && kc == p.get_bind_key("step_left")) return name + "Turn left.";
+	if (p.arrow_layout && shift && kc == p.get_bind_key("step_right")) return name + "Turn right.";
+	if (kc == KEY_DOWN) return name + "Walk backward.";
+	if (kc == KEY_F10) return name + "Pause menu.";
+	if (kc == KEY_RETURN) return name + (shift && kc == p.get_bind_key("interact") ? "Choose a nearby action." : "Interact.");
+	if (kc == KEY_F1 && shift) return name + "Context help.";
+	if (ctrl && kc == KEY_S) return name + "Save in offline play.";
+	if (ctrl && kc == KEY_C) return name + "Copy selected message.";
+	if (ctrl && kc == KEY_M) return name + "Mute or unmute the current channel.";
+	if (ctrl && kc == KEY_DELETE) return name + "Demolish a structure.";
+	if (ctrl && kc == KEY_R) return name + "Repeat speech.";
+	if (kc == p.get_bind_key("use_hand") && kc == p.get_bind_key("jump"))
+		return name + (shift || ctrl ? "Jump." : (arena ? "Attack." : "Use the active hand or interact with both hands empty."));
+	for (uint i = 0; i < p.keybinds.length(); i++) {
+		KeyBind@ kb = p.keybinds[i];
+		if (kb.key != kc) continue;
+		string a = kb.action;
+		if (ctrl && a == "ooc") return name + "Type a command.";
+		if (ctrl && (a == "trk_prev" || a == "trk_next")) return name + "Change tracker category.";
+		if (shift) {
+			if (a == "vitals") return name + "Read all vitals.";
+			if (a == "inventory") return name + "Item guide.";
+			if (a == "craft") return name + "Recipes ready to make here.";
+			if (a == "combine") return name + "Swap hands.";
+			if (a == "interact") return name + "Choose a nearby action.";
+			if (a == "scan") return name + "Explore terrain with a cursor.";
+			if (a == "who_near") return name + "Gestures.";
+			if (a == "help") return name + "Key practice.";
+			if (a == "face") return name + "Toggle offline arena turning.";
+			if (a == "target") return name + "Track nearest animal.";
+			if (a == "ooc") return name + "Read latest OOC.";
+			if (a == "trk_track") return name + "Stop tracking.";
+			if (a == "turn_left" || a == "turn_right") return name + kb.label + " gradually.";
+			if (a == "spear" && !arena) return name + "Manage both hands and armor.";
+		}
+		if (a.starts_with("belt_")) {
+			int pos = safe_int(a.substr(5), 0, 6, 0);
+			ItemDef@ d = find_item(p.belt[uint(pos)]);
+			return name + (shift ? "Check" : "Equip") + " quick slot " + (pos + 1) + ", " + (@d == null ? "empty." : d.name + ".");
+		}
+		if (a == "spear") return name + (arena ? "Arena spear." : "Read both hands and armor.");
+		if (a == "hand_left" || a == "hand_right") {
+			bool left = a == "hand_left";
+			return name + (arena ? (left ? "Sword." : "Bow.") : (left ? "Select or put away left hand." : "Select or put away right hand."));
+		}
+		return name + kb.label + ".";
+	}
+	return name + "Unassigned.";
+}
+
+void run_key_practice(ClientProfile@ prof, NetClient@ nc, bool already_paused = false) {
+	bool in_world = @nc != null && nc.state == CONN_READY;
+	bool arena = in_world && is_pk_map(nc.current_map_slug);
+	bool pause_here = !already_paused && in_world && @nc.offline != null;
+	if (pause_here) nc.offline.elapsed.pause();
+	say("Key practice. Press any key to hear its action. Escape returns." +
+		(in_world && @nc.offline == null ? " The server is still running." : ""), true);
+	bool ready = false;
+	while (true) {
+		wait(5);
+		pump_menu_net(nc);
+		if (in_world && nc.state != CONN_READY) break;
+		if (!ready) { ready = keys_down().length() == 0; continue; }
+		int[]@ pressed = keys_pressed();
+		if (pressed.find(KEY_ESCAPE) >= 0) break;
+		for (uint i = 0; i < pressed.length(); i++) {
+			int k = pressed[i];
+			if (pressed.length() > 1 && (k == KEY_LSHIFT || k == KEY_RSHIFT || k == KEY_LCTRL || k == KEY_RCTRL)) continue;
+			say(key_lesson(prof, k, key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT), key_down(KEY_LCTRL) || key_down(KEY_RCTRL), arena), true);
+		}
+	}
+	while (keys_down().length() > 0) { wait(5); pump_menu_net(nc); }
+	if (pause_here) nc.offline.elapsed.resume();
+	g_audio.play_ui_cue("ui/menu_back.ogg", 0.6f);
+	say("Key practice ended.", true);
+}

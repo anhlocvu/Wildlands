@@ -1,0 +1,26 @@
+// Eight offline requests. The bit positions are part of the save format.
+const string[] favour_people = {"Mira", "Otis", "Jun", "Lin", "Ivo", "Sable", "Nell", "Rune"};
+const string[] favour_goods = {"reeds", "cooked_fish", "shell", "herbs", "reed_wrap", "crystal", "fruit", "iron_ore"};
+const int[] favour_qty = {2, 1, 2, 3, 1, 1, 2, 2};
+const int[] favour_pay = {6, 14, 12, 12, 13, 22, 10, 20};
+const string[] favour_requests = {
+	"Can you spare two reeds? The handle on the trail bell needs a new knot.",
+	"Could you grill me a fish for the night watch? The hearth is just north of camp.",
+	"Two shells would make a fine bite alarm. Look along the east pier.",
+	"Three herbs for my salve, please. Look for an herb patch along the boardwalk.",
+	"I tore my last dressing. Could you make one from two reeds and an herb?",
+	"Could you bring one crystal? I'll fit it to the lamp. Take a stone pickaxe.",
+	"I need two pieces of fruit for the caravan. Try the oasis.",
+	"Two iron ore for the sky bridge fittings. A stone pickaxe will do the trick."
+};
+const string[] favour_thanks = {
+	"The trail bell works again.", "The night watch sends their thanks.", "My line has a little chime now.",
+	"The salve is ready.", "Good as new. Back to climbing.", "Look at that lamp shine!",
+	"Packed two extra lunches.", "The bridge fittings are back in place."
+};
+
+int count_favours(int flags) {
+	int count = 0;
+	for (uint i = 0; i < favour_people.length(); i++) if ((flags & (1 << i)) != 0) count++;
+	return count;
+}

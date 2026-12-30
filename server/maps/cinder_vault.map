@@ -1,0 +1,44 @@
+M|Cinder Vault|80|65|-8|15|stone|ambience/cave_loop.ogg|0|0|0|night
+S|Lamp Room|12|16|0|90
+P|Bedrock|0|0|80|65|0|0|stone|floor|0|y|1
+P|Mine roof|1|1|79|64|10|10|stone|floor|1|y|1
+Z|Old Mine|0|0|80|65|-8|15|stone|ambience/cave_loop.ogg|0|cave
+Z|Lamp Room|3|6|20|24|-1|5|wood|ambience/indoor_room.ogg|1|room
+Z|Underground Lake|4|32|33|60|-1|8|gravel|ambience/drips.ogg|0|cave
+Z|Furnace Hall|48|6|76|34|-1|8|metal|ambience/foundry.ogg|0|hall
+Z|Abandoned Lift|59|40|76|57|-1|8|wood|ambience/wind_gust.ogg|1|room
+W|Lamp room north|3|24|18|25|0|6|wood|1
+W|West gallery|26|4|28|19|0|10|stone|1
+W|North gallery|26|26|28|39|0|10|stone|1
+W|Central column|36|26|42|34|0|10|stone|1
+W|Furnace west|47|4|49|14|0|9|stone|1
+W|Furnace north|47|35|66|37|0|8|stone|1
+W|Lift west|58|46|59|57|0|7|wood|1
+W|Lake edge|10|31|21|33|0|6|stone|1
+P|Ore ramp|51|19|61|22|0|5|metal|ramp|0|x|1
+P|Crane|61|15|71|27|5|5|metal|floor|0|y|1
+L|Flooded gallery|8|39|23|51|-4|0|deep|ambience/river_loop.ogg
+H|Hot slag|54|24|60|30|0|2|12|1400|world/hazard_hit.ogg
+H|Coal fire|65|9|70|13|0|3|9|1500|world/hazard_hit.ogg
+A|Lantern stove|survival/campfire_loop.ogg|13|20|0|14|0.45
+A|Crane alarm|builder/beacon_ping.ogg|68|23|6|25|0.55
+A|Spring|ambience/drips.ogg|20|46|1|22|0.48
+A|Smelter|survival/campfire_loop.ogg|63|18|5|18|0.55
+D|Marsh sinkhole|6|14|9|18|0|3|lantern_marsh|76|28|0|270|0|world/portal_travel.ogg
+D|Glacier lift|70|46|73|50|0|3|frostline_pass|65|47|0|270|0|world/portal_travel.ogg
+D|Sunscar shaft|38|54|42|58|0|3|sunscar_basin|14|58|0|180|0|world/portal_travel.ogg
+R|driftwood|16|36|0|6|50
+R|rock|19|19|0|6|50
+R|rock|35|18|0|6|50
+R|iron_vein|31|32|0|5|55
+R|iron_vein|42|21|0|6|55
+R|iron_vein|54|16|0|6|55
+R|iron_vein|73|30|0|6|55
+R|crystals|33|50|0|5|70
+R|crystals|62|24|5|5|70
+R|mushrooms|25|46|0|5|45
+R|mushrooms|18|55|0|5|45
+R|signal|68|23|5|1|20
+E|Cave raiders|30|6|45|24|0|4|12000|2|bandit|1|always
+E|Hollow pack|31|39|54|54|0|5|11200|3|wolf|1|always
+E|Wild pigs|6|50|26|61|0|4|8400|2|boar|1|always

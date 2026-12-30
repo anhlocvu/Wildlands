@@ -1,0 +1,43 @@
+M|Lantern Marsh|86|72|-6|14|marsh|ambience/marsh.ogg|0|1|1|auto
+S|Ferryman Shelter|10|32|0|90
+P|Silt|0|0|86|72|0|0|marsh|floor|0|y|1
+Z|Lantern Fen|0|0|86|72|-6|14|marsh|ambience/marsh.ogg|0|none
+Z|Ferryman Shelter|3|24|19|41|-1|7|wood|ambience/indoor_room.ogg|1|room
+Z|Sinking Bog|23|5|58|23|-1|8|mud|ambience/marsh.ogg|0|none
+Z|Old Walkway|19|30|64|34|-1|6|wood|ambience/marsh.ogg|0|none
+Z|Pitch Pine Island|60|22|83|54|-1|12|leaves|ambience/forest_day.ogg|0|none
+Z|Herbalist Hut|66|36|76|46|-1|4|wood|ambience/indoor_room.ogg|1|room
+P|Ferry roof|4|26|17|39|5|5|wood|floor|1|y|1
+W|Back wall|3|25|4|39|0|5|wood|1
+W|North wall|4|39|16|40|0|5|wood|1
+P|Hut roof|66|36|76|46|5|5|wood|floor|1|y|1
+W|Hut east|76|36|77|46|0|5|wood|1
+W|Hut north|66|46|76|47|0|5|wood|1
+L|South channel|20|24|59|29|-3|0|deep|ambience/river_loop.ogg
+L|North channel|20|35|59|42|-3|0|deep|ambience/river_loop.ogg
+L|Pond of Reeds|29|48|52|61|-1|0|shallow|ambience/marsh.ogg
+H|Stinging nettles|36|13|41|17|0|2|6|1800|world/hazard_hit.ogg
+H|Barbed reeds|48|43|51|46|0|2|5|1800|world/hazard_hit.ogg
+A|Ferry stove|survival/campfire_loop.ogg|10|37|0|13|0.45
+A|Guide bell|builder/beacon_ping.ogg|58|32|1|24|0.4
+A|Mill race|ambience/falls.ogg|45|40|0|20|0.45
+A|Herbalist fire|survival/campfire_loop.ogg|73|40|0|12|0.5
+D|Harbour ferry|5|30|8|34|0|3|saltwind_harbour|62|31|0|270|0|world/portal_travel.ogg
+D|Valley footpath|42|66|46|69|0|4|wildlands_valley|89|67|0|180|0|world/portal_travel.ogg
+D|Vault sinkhole|78|26|82|30|0|3|cinder_vault|12|16|0|90|0|world/portal_travel.ogg
+R|reeds|19|36|0|6|32
+R|reeds|27|30|0|6|30
+R|reeds|52|34|0|5|35
+R|mushrooms|57|19|0|6|48
+R|mushrooms|65|52|0|4|45
+R|herb_patch|22|21|0|5|34
+R|herb_patch|63|32|0|4|30
+R|berry_bush|14|23|0|4|32
+R|tree|64|47|0|5|45
+R|tree|16|49|0|5|40
+R|rock|14|44|0|6|50
+R|signal|70|43|0|1|20
+E|North pool|29|48|52|61|0|3|8200|3|duck|1|day
+E|Bristlebacks|23|7|55|22|0|3|9000|3|boar|1|always
+E|Marsh deer|6|47|26|64|0|4|6600|3|deer,rabbit|1|always
+E|Moon wolves|57|52|78|65|0|4|12000|3|wolf|1|night

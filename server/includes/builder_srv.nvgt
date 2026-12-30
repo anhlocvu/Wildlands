@@ -97,6 +97,7 @@ void builder_place_structure(ServerCtx@ ctx, PlayerSession@ ps, const string&in 
 	ctx.sync_map_occluders(mi);
 	ctx.objects_dirty = true;
 	if (@ps.account != null) { ps.account.built_count++; ctx.accounts.dirty = true; }
+	journal_award(ctx, ps, TASK_BUILD);
 	ctx.broadcast_obj("add", st);
 	string bsfx = sdef.is_campfire ? "survival/campfire_ignite.ogg" : "builder/build_place.ogg";
 	ctx.broadcast_sfx_3d(mi.slug, "world", bsfx, st.x, st.y, st.z, 0.9, 25.0);
@@ -104,9 +105,9 @@ void builder_place_structure(ServerCtx@ ctx, PlayerSession@ ps, const string&in 
 	ctx.send_inv(ps);
 }
 
-void builder_interact(ServerCtx@ ctx, PlayerSession@ ps) {
+void builder_interact(ServerCtx@ ctx, PlayerSession@ ps, WorldStructure@ selected = null) {
 	MapInstance@ mi = ctx.player_map(ps);
-	WorldStructure@ st = builder_find_near(ctx, mi, ps.x, ps.y, ps.z, 2.7);
+	WorldStructure@ st = @selected != null ? selected : builder_find_near(ctx, mi, ps.x, ps.y, ps.z, 2.7);
 	if (@st == null) return;
 	StructDef@ sdef = find_struct(st.type);
 	if (@sdef == null) return;
@@ -150,7 +151,7 @@ void builder_interact(ServerCtx@ ctx, PlayerSession@ ps) {
 		return;
 	}
 	if (sdef.is_bench) {
-		ctx.send_speech(ps, MBUF_GAME, false, "Crafting bench owned by " + st.owner + ". Press C to craft advanced recipes.");
+		ctx.send_speech(ps, MBUF_GAME, false, "Crafting bench owned by " + st.owner + ".", "Press {craft} to craft advanced recipes.");
 		return;
 	}
 	ctx.send_speech(ps, MBUF_GAME, false, sdef.name + " owned by " + st.owner + ", " + st.hp + " of " + st.max_hp + " health.");

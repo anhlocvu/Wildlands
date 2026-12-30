@@ -1,3 +1,17 @@
+v3.2.0  Field skills
+Choose Keyboard layout for Arrow travel or Wildlands. Each layout remembers your keys. Shift F11 lets you practice them.
+Use the terrain cursor, survey nearby objects and hear how long an empty resource will take to recover.
+Tab through your pack, set quick slots with 4 through 0, combine held materials and make several batches at once.
+Weave a cast net or a sleeping mat. Make a buckler, tend a campfire and rest in shelter.
+Ask Mira to lead you to the water. Follow her footsteps and listen for a whistle when she stops.
+Try asking Mira to fetch reeds. Use Supply pickups in keyboard help to choose a helper. Tab completes names and commands in chat.
+All game help, menus and offline conversations are in English.
+
+v3.1.0  Expeditions
+Press F7 for travel, trade, requests and three PK arenas. Open the field journal with J and follow signal trails with M, Q and O.
+Press Y for OOC. Offline survivors talk in English, travel with you, offer deliveries and host a quiz.
+Use Ctrl S to save offline and F11 for a guide to the controls. Learn Game Sounds now has a searchable library of 7,985 recordings.
+
 v1.0.0: Initial release of Wildlands Online!
 v1.0.0: Added Survival Base Builder (walls, lockable doors with sound occlusion, chests, watchtowers, beacons).
 v1.0.0: Added Interactive Audio Map Builder (F8 for Builder+ rank) with live server reload.

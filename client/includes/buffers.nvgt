@@ -47,7 +47,8 @@ const uint BUF_PM = 2;
 const uint BUF_SOCIAL = 3;    // friends, challenges, invitations
 const uint BUF_GAME = 4;      // what happened to you: kills, rounds, pickups
 const uint BUF_SYSTEM = 5;    // the server talking: moderation, warnings, errors
-const uint BUF_COUNT = 6;
+const uint BUF_OOC = 6;
+const uint BUF_COUNT = 7;
 
 void buffers_init() {
 	if (buffers.length() > 0) return;
@@ -57,6 +58,7 @@ void buffers_init() {
 	buffers.insert_last(message_buffer("Social"));
 	buffers.insert_last(message_buffer("Game"));
 	buffers.insert_last(message_buffer("System"));
+	buffers.insert_last(message_buffer("Out of character"));
 }
 
 // How many lines a channel keeps. Old lines fall off the bottom.
@@ -96,6 +98,16 @@ message_buffer@[] buffers;
 uint buffer_at = BUF_ALL;       // which channel is focused
 buffer_line@[] all_lines;       // BUF_ALL's view, in arrival order
 uint all_pos = 0;
+
+void clear_message_history() {
+	buffer_at = BUF_ALL;
+	all_lines.resize(0);
+	all_pos = 0;
+	for (uint i = 0; i < buffers.length(); i++) {
+		buffers[i].lines.resize(0);
+		buffers[i].pos = 0;
+	}
+}
 
 // PUT A LINE IN A CHANNEL. Says nothing, on purpose: the CALLER decides whether
 // this is worth interrupting for, because only the caller knows whether the

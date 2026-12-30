@@ -1,0 +1,290 @@
+// Expedition progression, travel, item exchange and fishing. All state
+// changes run on the world clock in both offline and dedicated games.
+#include "state.nvgt"
+
+void expedition_sync(ServerCtx@ ctx, PlayerSession@ ps) {
+	if (@ps == null || @ps.account == null || @ps.survivor != null) return;
+	AccountRecord@ a = ps.account;
+	int helped = @a.local != null ? a.local.favours : 0;
+	ctx.send_control(ps, pkt_build("EXP_STATE", {"" + a.journal, "" + a.coins, "" + a.fish_caught, "" + a.pk_wins, "" + helped}));
+}
+
+void journal_award(ServerCtx@ ctx, PlayerSession@ ps, int flag) {
+	if (@ps == null || @ps.account == null || @ps.survivor != null || (ps.account.journal & flag) != 0) return;
+	AccountRecord@ a = ps.account;
+	a.journal |= flag;
+	survivor_milestone(ctx, ps, flag);
+	int index = 0;
+	while (index < int(task_names.length()) && (1 << index) != flag) index++;
+	if (index >= int(task_names.length())) return;
+	int reward = flag == TASK_RELAY ? 50 : (flag <= 16 ? 12 : 5);
+	a.coins = clampi(a.coins + reward, 0, 1000000);
+	ctx.accounts.dirty = true;
+	ctx.send_sfx_to(ps, "self", "multi/level_up.ogg", ps.x, ps.y, ps.z, 0.6);
+	string note = flag <= 16 ? " " + count_signals(a.journal) + " of 5 signals." : "";
+	ctx.send_speech(ps, MBUF_GAME, false, "Journal complete. " + task_names[uint(index)] + ". Earned " + reward + " coins." + note);
+	if (flag <= 16 && (a.journal & JOURNAL_SIGNAL_MASK) == JOURNAL_SIGNAL_MASK) {
+		journal_award(ctx, ps, TASK_RELAY);
+	}
+	expedition_sync(ctx, ps);
+}
+
+void restore_signal(ServerCtx@ ctx, PlayerSession@ ps, MapInstance@ mi, ResourceNode@ node) {
+	if (@ps.survivor != null) return;
+	int idx = outpost_ids.find(mi.slug) - 1;
+	if (idx < 0 || idx >= 5 || @ps.account == null) {
+		ctx.send_speech(ps, MBUF_GAME, false, "Sign in to record signals in your field journal.");
+		return;
+	}
+	ctx.broadcast_sfx_3d(mi.slug, "world", "builder/beacon_ping.ogg", node.x, node.y, node.z, 0.85, 24);
+	int flag = 1 << idx;
+	if ((ps.account.journal & flag) != 0) {
+		ctx.send_speech(ps, MBUF_GAME, false, task_names[uint(idx)] + " is transmitting. " + count_signals(ps.account.journal) + " of 5 signals.");
+		return;
+	}
+	journal_award(ctx, ps, flag);
+}
+
+bool at_outpost(ServerCtx@ ctx, PlayerSession@ ps) {
+	MapInstance@ mi = ctx.player_map(ps);
+	return @mi != null && outpost_ids.find(mi.slug) >= 0 && mi.map.is_safe_at(ps.x, ps.y, ps.z) && ps.on_ground;
+}
+
+bool ready_for_trip(ServerCtx@ ctx, PlayerSession@ ps, uint64 now) {
+	if (!at_outpost(ctx, ps)) {
+		ctx.send_speech(ps, MBUF_GAME, true, "Return to a safe outpost to travel or enter a PK match. You can also walk to a portal.");
+		return false;
+	}
+	if ((ps.duel_opponent != "" && now < ps.duel_until_ms) || (ps.last_hurt > 0 && now < ps.last_hurt + 6000)) {
+		ctx.send_speech(ps, MBUF_GAME, true, "Finish combat before travelling.");
+		return false;
+	}
+	if (now < ps.next_travel) {
+		ctx.send_speech(ps, MBUF_GAME, false, "Wait a moment before travelling again.");
+		return false;
+	}
+	return true;
+}
+
+void expedition_travel(ServerCtx@ ctx, PlayerSession@ ps, const string&in slug, uint64 now) {
+	if (!ready_for_trip(ctx, ps, now)) return;
+	MapInstance@ mi = ctx.find_map(slug);
+	if (@mi == null || outpost_ids.find(slug) < 0 || mi.map.spawns.length() == 0 || mi.slug == ps.current_map) {
+		ctx.send_speech(ps, MBUF_GAME, true, @mi != null && mi.slug == ps.current_map ? "You are already here." : "That destination is unavailable.");
+		return;
+	}
+	MapSpawn@ sp = mi.map.spawns[0];
+	if (!mi.map.is_safe_at(sp.x, sp.y, sp.z)) {
+		ctx.send_speech(ps, MBUF_GAME, true, "There is no safe landing at that outpost.");
+		return;
+	}
+	ps.next_travel = now + 2500;
+	world_transfer_player_map(ctx, ps, mi, sp.x, sp.y, sp.z, sp.facing);
+	ctx.send_speech(ps, MBUF_GAME, false, outpost_hints[uint(outpost_ids.find(slug))]);
+}
+
+void expedition_trade(ServerCtx@ ctx, PlayerSession@ ps, const string&in side, const string&in id, int qty, uint64 now) {
+	if (@ps.account == null || !at_outpost(ctx, ps)) {
+		ctx.send_speech(ps, MBUF_GAME, true, "Trade at a safe outpost with a saved character.");
+		return;
+	}
+	if (now < ps.next_trade) return;
+	int slot = trade_ids.find(id);
+	ItemDef@ def = find_item(id);
+	if (slot < 0 || @def == null || qty < 1 || qty > 20 || (side != "buy" && side != "sell")) return;
+	int price = trade_prices[uint(slot)];
+	if (side == "sell") price = price / 2;
+	int total = price * qty;
+	AccountRecord@ a = ps.account;
+	if (side == "buy") {
+		if (a.coins < total) {
+			ctx.send_speech(ps, MBUF_GAME, true, "Need " + total + " coins. You have " + a.coins + ".");
+			return;
+		}
+		if (!ps.add_item(id, qty)) {
+			ctx.send_speech(ps, MBUF_GAME, true, "Make room in your backpack first.");
+			return;
+		}
+		a.coins -= total;
+	} else {
+		if (a.coins + total > 1000000 || !ps.remove_item(id, qty)) {
+			ctx.send_speech(ps, MBUF_GAME, true, "Cannot sell that quantity.");
+			return;
+		}
+		a.coins += total;
+		journal_award(ctx, ps, TASK_TRADE);
+	}
+	ps.next_trade = now + 200;
+	ctx.accounts.dirty = true;
+	ctx.send_inv(ps);
+	expedition_sync(ctx, ps);
+	ctx.send_sfx_to(ps, "self", "world/coins.ogg", ps.x, ps.y, ps.z, 0.8);
+	ctx.send_speech(ps, MBUF_GAME, false, (side == "buy" ? "Bought " : "Sold ") + qty + " " + def.name + " for " + total + (total == 1 ? " coin." : " coins.") + " Balance " + a.coins + ".");
+}
+
+void expedition_give(ServerCtx@ ctx, PlayerSession@ ps, const string&in target, const string&in id, int qty, uint64 now) {
+	ItemDef@ item = find_item(id);
+	MapInstance@ mi = ctx.player_map(ps);
+	if (@mi == null || @item == null || qty < 1 || qty > item.stack_max || now < ps.next_drop || ps.count_item(id) < qty) return;
+	ps.next_drop = now + 450;
+	if (target == "-") {
+		if (mi.drops.length() >= 120) {
+			ctx.send_speech(ps, MBUF_GAME, true, "Too many loose items here.");
+			return;
+		}
+		ps.remove_item(id, qty);
+		world_spawn_drop(ctx, mi, id, qty, ps.x, ps.y, ps.z, now);
+		ctx.send_speech(ps, MBUF_GAME, false, "Dropped " + qty + " " + item.name + ". Pick up with E within three minutes.");
+	} else {
+		PlayerSession@ to = ctx.find_session_by_name(target);
+		if (@to == null || @to == @ps || !to.authed || to.peer_id == 0 || to.current_map != mi.slug
+			|| player_is_blocking(to, ps.name.lower()) || get_3d_distance(ps.x, ps.y, ps.z, to.x, to.y, to.z) > 3.0
+			|| mi.map.segment_occluded(ps.x, ps.y, ps.z + 1, to.x, to.y, to.z + 1)) {
+			ctx.send_speech(ps, MBUF_GAME, true, "That player is unavailable or out of reach. Stand within three steps.");
+			return;
+		}
+		if (!to.add_item(id, qty)) {
+			ctx.send_speech(ps, MBUF_GAME, true, "Their pack is full.");
+			return;
+		}
+		ps.remove_item(id, qty);
+		ctx.send_inv(to);
+		ctx.send_speech(to, MBUF_SOCIAL, false, ps.name + " gave you " + qty + " " + item.name + ".");
+		ctx.send_speech(ps, MBUF_SOCIAL, false, "Gave " + qty + " " + item.name + " to " + to.name + ".");
+	}
+	ctx.send_inv(ps);
+	ctx.broadcast_sfx_3d(mi.slug, "actors", "world/trade.ogg", ps.x, ps.y, ps.z, 0.6, 8);
+}
+
+// A delivery requires a specific, explicit command. Ordinary gifts and
+// conversation never spend the player's items to complete a request.
+void deliver_favour(ServerCtx@ ctx, PlayerSession@ ps, const string&in name) {
+	if (!ctx.offline || @ps.account == null || @ps.account.local == null || @ps.arena != null) return;
+	PlayerSession@ bot = ctx.find_session_by_name(name);
+	if (@bot == null || @bot.survivor == null || @bot.arena != null) return;
+	int idx = favour_people.find(bot.name);
+	if (idx < 0) return;
+	uint i = uint(idx);
+	AccountRecord@ a = ps.account;
+	if ((a.local.favours & (1 << i)) != 0) {
+		ctx.send_speech(ps, MBUF_SOCIAL, false, bot.name + ". " + (favour_thanks[i]));
+		return;
+	}
+	if (a.has_blocked(bot.name.lower()) || ps.duel_opponent != "" || bot.current_map != ps.current_map ||
+		get_3d_distance(ps.x, ps.y, ps.z, bot.x, bot.y, bot.z) > 3.0 ||
+		ctx.player_map(ps).map.segment_occluded(ps.x, ps.y, ps.z + 1, bot.x, bot.y, bot.z + 1)) {
+		ctx.send_speech(ps, MBUF_SOCIAL, true, "Meet " + bot.name + " within three steps and finish combat first.");
+		return;
+	}
+	if (!ps.remove_item(favour_goods[i], favour_qty[i])) {
+		ctx.send_speech(ps, MBUF_SOCIAL, false, bot.name + ". " + (favour_requests[i]));
+		return;
+	}
+	a.local.favours |= 1 << i;
+	int completed = count_favours(a.local.favours);
+	int reward = favour_pay[i] + (completed == int(favour_people.length()) ? 35 : 0);
+	a.coins = clampi(a.coins + reward, 0, 1000000);
+	ctx.accounts.dirty = true;
+	ctx.send_inv(ps);
+	expedition_sync(ctx, ps);
+	ctx.send_sfx_to(ps, "self", "world/coins.ogg", ps.x, ps.y, ps.z, 0.8);
+	string result = bot.name + ". " + (favour_thanks[i]);
+	result += " Earned " + reward + " coins. " + completed + " of 8 requests complete.";
+	ctx.send_speech(ps, MBUF_SOCIAL, true, result);
+}
+
+void fish_reset(PlayerSession@ ps) {
+	ps.fish_bite = 0;
+	ps.fish_escape = 0;
+	ps.fish_alert = false;
+	ps.net_cast = false;
+}
+
+bool by_water(MapInstance@ mi, PlayerSession@ ps) {
+	for (uint i = 0; i < mi.map.waters.length(); i++) {
+		MapWater@ w = mi.map.waters[i];
+		double x = clampd(ps.x, w.min_x, w.max_x);
+		double y = clampd(ps.y, w.min_y, w.max_y);
+		if (get_3d_distance(ps.x, ps.y, ps.z, x, y, w.max_z) <= 3.0 &&
+			!mi.map.segment_occluded(ps.x, ps.y, ps.z + 1, x, y, w.max_z + 0.5)) return true;
+	}
+	return false;
+}
+
+void expedition_fish(ServerCtx@ ctx, PlayerSession@ ps, uint64 now) {
+	MapInstance@ mi = ctx.player_map(ps);
+	if (@mi == null || !ps.on_ground || !by_water(mi, ps)) {
+		fish_reset(ps);
+		ctx.send_speech(ps, MBUF_GAME, true, "Stand within three steps of water to cast.");
+		return;
+	}
+	ItemStack@ hand = ps.active_item();
+	bool net = @hand != null && hand.id == "cast_net";
+	if (@hand == null || (!net && hand.id != "fishing_rod")) { fish_reset(ps); return; }
+	if (ps.fish_bite > 0 && (ps.net_cast != net || ps.cast_x != ps.x || ps.cast_y != ps.y)) fish_reset(ps);
+	if (ps.fish_bite == 0) {
+		ps.net_cast = net;
+		ps.cast_x = ps.x;
+		ps.cast_y = ps.y;
+		ps.fish_bite = now + uint64(net ? random(10000, 14000) : random(3300, 8000));
+		ps.fish_escape = ps.fish_bite + (net ? 6500 : 3000);
+		ctx.broadcast_sfx_3d(mi.slug, "actors", net ? "world/net.ogg" : "world/cast.ogg", ps.x, ps.y, ps.z, 0.8, 15);
+		ctx.send_speech(ps, MBUF_GAME, false, net ? "Net cast. Stand still." : "Cast. Hold still.",
+			net ? "Use {use_hand} when you hear a splash." : "Press {use_hand} when you hear a bite.");
+		return;
+	}
+	if (net && now < ps.fish_bite) {
+		ctx.send_speech(ps, MBUF_GAME, false, "Net settling. " + int((ps.fish_bite - now + 999) / 1000) + " seconds.");
+		return;
+	}
+	bool success = now >= ps.fish_bite && now < ps.fish_escape && ps.x == ps.cast_x && ps.y == ps.cast_y;
+	fish_reset(ps);
+	if (!success) {
+		ctx.send_sfx_to(ps, "self", "world/line_break.ogg", ps.x, ps.y, ps.z);
+		ctx.send_speech(ps, MBUF_GAME, false, "The line came back empty. Cast again.");
+		return;
+	}
+	int amount = net ? random(2, 4) : (random(1, 5) == 1 ? 2 : 1);
+	ctx.broadcast_sfx_3d(mi.slug, "actors", net ? "world/net.ogg" : "world/reel.ogg", ps.x, ps.y, ps.z, 0.8, 12);
+	if (!ps.add_item("raw_fish", amount)) {
+		world_spawn_drop(ctx, mi, "raw_fish", amount, ps.x, ps.y, ps.z, now);
+		ctx.send_speech(ps, MBUF_GAME, false, "Pack full. The catch is at your feet.");
+	} else {
+		ctx.send_sfx_to(ps, "self", "world/catch.ogg", ps.x, ps.y, ps.z, 0.75);
+		ctx.send_speech(ps, MBUF_GAME, false, "Caught " + amount + " fish. Cook at a fire or sell at an outpost.");
+		ctx.send_inv(ps);
+	}
+	if (@ps.account != null) {
+		ps.account.fish_caught += amount;
+		ctx.accounts.dirty = true;
+		journal_award(ctx, ps, TASK_FISH);
+		expedition_sync(ctx, ps);
+	}
+}
+
+void fish_tick(ServerCtx@ ctx, PlayerSession@ ps, uint64 now) {
+	if (ps.fish_bite == 0) return;
+	ItemStack@ hand = ps.active_item();
+	if (ps.x != ps.cast_x || ps.y != ps.cast_y || @hand == null || hand.id != (ps.net_cast ? "cast_net" : "fishing_rod") || !ps.on_ground || now >= ps.fish_escape) {
+		fish_reset(ps);
+		ctx.send_sfx_to(ps, "self", "world/line_break.ogg", ps.x, ps.y, ps.z);
+		ctx.send_speech(ps, MBUF_GAME, false, "Catch released.");
+	} else if (!ps.fish_alert && now >= ps.fish_bite) {
+		ps.fish_alert = true;
+		ctx.send_sfx_to(ps, "self", ps.net_cast ? "world/net.ogg" : "world/bite.ogg", ps.x, ps.y, ps.z);
+		ctx.send_speech(ps, MBUF_GAME, true, ps.net_cast ? "Haul in the net!" : "Bite!", "{use_hand}!");
+	}
+}
+
+void expedition_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64 now) {
+	string op = field(p, 1, "");
+	if (op == "status") { expedition_sync(ctx, ps); return; }
+	if (is_pk_map(ps.current_map) || @ps.arena != null) {
+		ctx.send_speech(ps, MBUF_GAME, false, "Leave the arena first.");
+		return;
+	}
+	if (op == "deliver") deliver_favour(ctx, ps, field(p, 2, ""));
+	else if (op == "travel") expedition_travel(ctx, ps, field(p, 2, ""), now);
+	else if (op == "trade") expedition_trade(ctx, ps, field(p, 2, ""), field(p, 3, ""), safe_int(field(p, 4, ""), 0, 999, 0), now);
+	else if (op == "give") expedition_give(ctx, ps, field(p, 2, ""), field(p, 3, ""), safe_int(field(p, 4, ""), 0, 999, 0), now);
+}

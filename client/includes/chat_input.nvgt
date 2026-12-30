@@ -23,7 +23,30 @@ void chat_dispatch_line(NetClient@ nc, const string&in raw) {
 	string body = (sp < 0 ? "" : rest.substr(uint(sp) + 1)).trim_whitespace();
 
 	if (cmd == "help" || cmd == "?") {
-		say("Chat commands: message for global, slash pm name message, slash r message to reply, slash local message, slash team message, slash emote action, slash report message, slash sc staff message, slash maps for builders and staff, slash who, slash near, slash uptime, slash ping, slash motd.", true);
+		say("Type a message for global chat. Slash commands include ooc, pm name, r for reply, local, team, emote, follow name, stay name, duel name, accept name, pk, pk leave, report, sc, maps, who, near, uptime, ping and motd.", true);
+		return;
+	}
+	if (cmd == "ooc" || cmd == "o") {
+		send_ooc_line(nc, body);
+		return;
+	}
+	if (cmd == "follow" || cmd == "stay" || cmd == "duel" || cmd == "accept") {
+		if ((cmd == "follow" || cmd == "stay") && @nc.offline == null) {
+			say("Companion commands are available in offline games.", true);
+			return;
+		}
+		string name = sanitize_name(body);
+		if (name == "" || body.find(" ") >= 0) { say("Enter one player name after slash " + cmd + ".", true); return; }
+		string action = cmd == "duel" ? "duel_ask" : (cmd == "accept" ? "duel_acc" : cmd);
+		nc.send_control(pkt_3("SOCIAL", action, name));
+		return;
+	}
+	if (cmd == "pk") {
+		if (!nc.expeditions) { say("This server does not offer arenas.", true); return; }
+		string arg = body.lower();
+		if (arg == "leave" || arg == "exit") nc.send_control("PK|leave");
+		else if (arg == "" || arg == "status") nc.send_control("PK|status");
+		else say("Use F7 to join an arena. Slash pk reads the score. Slash pk leave returns to camp.", true);
 		return;
 	}
 	if (cmd == "who") { nc.request_who(true); return; }
@@ -141,79 +164,172 @@ void chat_dispatch_line(NetClient@ nc, const string&in raw) {
 	say("Unknown chat command: " + cmd + ". Type slash help.", true);
 }
 
-void run_modal_chat_input(NetClient@ nc, const string&in prefill = "") {
-	g_audio.play_ui_cue("ui/chat_open.ogg", 0.75f);
-	string buf = prefill;
-	if (prefill.length() > 0) say("Chat: " + prefill, true);
-	else say("Chat. Type a message or slash command.", true);
+void send_ooc_line(NetClient@ nc, const string&in raw) {
+	if (!nc.expeditions) { say("This server does not have an OOC channel.", true); return; }
+	string body = strip_control_chars(raw, MAX_CHAT_LEN);
+	if (body == "") { say("OOC cancelled.", true); return; }
+	nc.send_chat_pkt(pkt_4("CHAT", "ooc", "-", wire_escape(body)));
+	g_audio.play_ui_cue("ui/chat_send.ogg", 0.75f);
+}
 
-	// Drain key character generated on the opening keypress
+class ChatLine {
+	string value;
+	uint cursor = 0;
+
+	void set(const string&in s) {
+		value = clean_line(s, MAX_CHAT_LEN);
+		cursor = value.length();
+	}
+
+	string current() {
+		if (cursor >= value.length()) return "End";
+		string ch = value.substr(cursor, next_char(value, cursor) - cursor);
+		return ch == " " ? "Space" : ch;
+	}
+
+	bool insert(const string&in input) {
+		string added = clean_line(input, MAX_CHAT_LEN - value.length());
+		if (added.length() == 0) return false;
+		value = value.substr(0, cursor) + added + value.substr(cursor);
+		cursor += added.length();
+		return true;
+	}
+
+	string erase(bool back) {
+		if ((back && cursor == 0) || (!back && cursor == value.length())) return "";
+		if (back) cursor = previous_char(value, cursor);
+		string removed = current();
+		value = value.substr(0, cursor) + value.substr(next_char(value, cursor));
+		return removed;
+	}
+
+	void move_cursor(bool left, bool by_word) {
+		if (left) {
+			if (by_word) {
+				while (cursor > 0 && value.substr(cursor - 1, 1) == " ") cursor--;
+				while (cursor > 0 && value.substr(cursor - 1, 1) != " ") cursor = previous_char(value, cursor);
+			} else cursor = previous_char(value, cursor);
+		} else if (by_word) {
+			while (cursor < value.length() && value.substr(cursor, 1) != " ") cursor = next_char(value, cursor);
+			while (cursor < value.length() && value.substr(cursor, 1) == " ") cursor++;
+		} else cursor = next_char(value, cursor);
+	}
+
+	string word() {
+		if (cursor == value.length()) return "End";
+		int end = value.find(" ", cursor);
+		return end < 0 ? value.substr(cursor) : value.substr(cursor, uint(end) - cursor);
+	}
+}
+
+#include "chat_tools.nvgt"
+
+void submit_chat_line(NetClient@ nc, const string&in input, bool ooc) {
+	string msg = input.trim_whitespace();
+	// A pasted /pm, /r or /team belongs in the command editor even when
+	// typed on the OOC screen. Never echo it or recall it on the public line.
+	bool public_line = ooc && !msg.starts_with("/");
+	string[]@ history = public_line ? nc.ooc_history : nc.chat_history;
+	if (msg != "" && (history.length() == 0 || history[history.length() - 1] != msg)) {
+		history.insert_last(msg);
+		if (history.length() > 24) history.remove_at(0);
+	}
+	if (public_line) send_ooc_line(nc, msg);
+	else chat_dispatch_line(nc, msg);
+}
+
+void run_modal_chat_input(NetClient@ nc, const string&in prefill = "", bool ooc = false) {
+	if (ooc && !nc.expeditions) { say("This server does not have an OOC channel.", true); return; }
+	g_audio.play_ui_cue("ui/chat_open.ogg", 0.75f);
+	ChatLine line;
+	line.set(prefill);
+	ChatCompletion completion;
+	ChatReview review;
+	review.channel = ooc ? BUF_OOC : BUF_CHAT;
+	nc.request_who(false);
+	timer last_send;
+	bool sent = false;
+	string[]@ history = ooc ? nc.ooc_history : nc.chat_history;
+	uint pos = history.length();
+	string draft = prefill;
+	if (prefill.length() > 0) say("Chat. " + prefill, true);
+	else say(ooc ? "OOC. Enter sends. F1 for editing help." : "Chat. Type a message or slash command. F1 for editing help.", true);
 	get_characters();
 
-	while (true) {
+	while (nc.state == CONN_READY) {
 		wait(5);
-		nc.pump();
-		if (nc.state == CONN_DISCONNECTED || nc.state == CONN_IDLE) return;
-
+		pump_menu_net(nc);
+		if (nc.state != CONN_READY) return;
+		bool ctrl = (key_down(KEY_LCTRL) || key_down(KEY_RCTRL)) && !key_down(KEY_RALT);
+		bool shift = key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT);
+		string typed = get_characters();
+		if (key_pressed(KEY_F1)) {
+			say("Tab completes a name or command. Shift Tab reverses. Shift Up or Down reads incoming messages. F2 switches the review channel only. Control Up or Down recalls drafts. Control Enter sends a public line and keeps typing. Escape closes.", true);
+			continue;
+		}
+		if (key_pressed(KEY_F2)) { say(review.switch_channel(), true); continue; }
+		if (key_pressed(KEY_TAB)) { say(completion.complete(nc, line, shift), true); continue; }
 		if (key_pressed(KEY_ESCAPE)) {
 			g_audio.play_ui_cue("ui/chat_close.ogg", 0.75f);
 			say("Chat cancelled.", true);
 			return;
 		}
-
-		if (key_pressed(KEY_RETURN)) {
-			chat_dispatch_line(nc, buf);
+		if (key_pressed(KEY_RETURN) || key_pressed(KEY_NUMPAD_ENTER)) {
+			bool keep = ctrl && !line.value.trim_whitespace().starts_with("/") && line.value.trim_whitespace() != "";
+			if (sent && last_send.elapsed < CHAT_RATE_LIMIT_MS) {
+				say("Wait a moment. Your draft is still here.", true);
+				continue;
+			}
+			submit_chat_line(nc, line.value, ooc);
+			if (keep) {
+				sent = true; last_send.restart();
+				line.set(""); draft = ""; pos = history.length();
+				completion.clear(); @review.current = null;
+				continue;
+			}
 			return;
 		}
-
-		bool ctrl = key_down(KEY_LCTRL) || key_down(KEY_RCTRL);
 		if (ctrl && key_pressed(KEY_V)) {
-			string pasted = strip_control_chars(clipboard_get_text(), MAX_CHAT_LEN);
-			if (pasted.length() > 0) {
-				buf += pasted;
-				if (buf.length() > MAX_CHAT_LEN) buf = buf.substr(0, MAX_CHAT_LEN);
-				g_audio.play_ui_cue("ui/key_click.ogg", 0.6f);
-				say("Pasted. " + buf, true);
-			}
-			get_characters();
+			if (line.insert(clipboard_get_text())) say("Pasted. " + line.value, true);
+			else g_audio.play_ui_cue("error.ogg", 0.5f);
 			continue;
 		}
-
 		if (ctrl && key_pressed(KEY_U)) {
-			buf = "";
+			line.set("");
 			g_audio.play_ui_cue("ui/key_backspace.ogg", 0.7f);
 			say("Cleared.", true);
 			continue;
 		}
-
-		if (key_pressed(KEY_BACK)) {
-			if (buf.length() > 0) {
-				string removed = buf.substr(buf.length() - 1, 1);
-				buf = buf.substr(0, buf.length() - 1);
-				g_audio.play_ui_cue("ui/key_backspace.ogg", 0.6f);
-				say(removed, true);
-			} else {
-				g_audio.play_ui_cue("error.ogg", 0.45f);
-			}
+		bool back = key_pressed(KEY_BACK);
+		if (back || key_pressed(KEY_DELETE)) {
+			string removed = line.erase(back);
+			g_audio.play_ui_cue(removed != "" ? "ui/key_backspace.ogg" : "error.ogg", 0.55f);
+			if (removed != "") say(removed, true);
 			continue;
 		}
-
-		if (key_pressed(KEY_UP) || key_pressed(KEY_DOWN)) {
-			say(buf.length() > 0 ? buf : "Empty", true);
+		bool left = key_pressed(KEY_LEFT);
+		if (left || key_pressed(KEY_RIGHT)) {
+			line.move_cursor(left, ctrl);
+			say(ctrl ? line.word() : line.current(), true);
 			continue;
 		}
-
-		string typed = get_characters();
-		if (typed.length() > 0) {
-			for (uint i = 0; i < typed.length(); i++) {
-				string ch = typed.substr(i, 1);
-				uint8 b = character_to_ascii(ch);
-				if (b < 32 || b == 127) continue;
-				if (buf.length() < MAX_CHAT_LEN) {
-					buf += ch;
-					g_audio.play_ui_cue("ui/key_click.ogg", 0.45f);
-				}
+		if (key_pressed(KEY_HOME)) { line.cursor = 0; say(line.current(), true); continue; }
+		if (key_pressed(KEY_END)) { line.cursor = line.value.length(); say("End", true); continue; }
+		bool up = key_pressed(KEY_UP);
+		if (up || key_pressed(KEY_DOWN)) {
+			if (shift) { say(review.read(up), true); continue; }
+			if (ctrl) {
+				if (pos == history.length()) draft = line.value;
+				if (up && pos > 0) pos--;
+				if (!up && pos < history.length()) pos++;
+				line.set(pos == history.length() ? draft : history[pos]);
 			}
+			say(line.value != "" ? line.value : "Empty", true);
+			continue;
+		}
+		if (typed.length() > 0 && !ctrl) {
+			bool added = line.insert(typed);
+			g_audio.play_ui_cue(added ? "ui/key_click.ogg" : "error.ogg", 0.45f);
 		}
 	}
 }

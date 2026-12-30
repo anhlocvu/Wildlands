@@ -110,6 +110,14 @@ double turn_smooth(double deg, double rate, int dir) {
 	return dir < 0 ? turnleft(deg, rate) : turnright(deg, rate);
 }
 
+// Integrate every frame. Network input can be rate-limited independently.
+// Ignore time spent away from the world, such as a menu or a stalled frame.
+double turn_by_keys(double deg, double seconds, bool left, bool right) {
+	if (left == right || seconds <= 0.0) return deg;
+	if (seconds > 0.05) seconds = 0.05;
+	return turn_smooth(deg, 130.0 * seconds, left ? -1 : 1);
+}
+
 // ----------------------------------------------------------------- bearings
 
 // Bearing from one point to another, 0-359.

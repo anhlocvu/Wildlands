@@ -1,0 +1,120 @@
+// Match catalog names in spoken questions. Longer names win so that a
+// question about a crystal spear is different from one about a spear.
+string field_topic(const string&in words) {
+	bool recipe = mentions(words, {"make", "craft", "recipe", "build", "ingredients", "need for", "materials", "how do i get"});
+	if (recipe && mentions(words, {"rod", "fishing rod"})) return "rod";
+	if (recipe || mentions(words, {"cord", "cords", "mat", "netting", "shield", "broth"})) {
+		if (mentions(words, {"cast net", "net", "netting"})) return "recipe:r_net";
+		if (mentions(words, {"mat", "reed mat"})) return "recipe:r_mat";
+		if (mentions(words, {"reed cord", "cord", "cords"})) return "recipe:r_cord";
+		if (mentions(words, {"shield", "buckler"})) return "recipe:r_buckler";
+		if (mentions(words, {"broth"})) return "recipe:r_broth";
+		if (mentions(words, {"bench", "workbench"})) return "recipe:r_bench";
+		if (mentions(words, {"campfire", "fire"})) return "recipe:r_campfire";
+		if (mentions(words, {"pickaxe"})) return "recipe:r_stone_pick";
+		string chosen;
+		uint score = 0;
+		for (uint i = 0; i < g_recipes.length(); i++) {
+			RecipeDef@ r = g_recipes[i];
+			string label = item_name(r.output_id).lower().replace(" kit", "", true);
+			if (label.length() <= score || !mentions(words, {label, label + "s"})) continue;
+			chosen = "recipe:" + r.id;
+			score = label.length();
+		}
+		if (chosen != "") return chosen;
+	}
+	if (mentions(words, {"find", "where", "collect", "gather", "looking for", "locate"})) {
+		string[] ids = {"herbs", "fruit", "berries", "shell", "crystal", "mushroom"};
+		string[] aliases = {"herb", "fruits", "berry", "shells", "crystals", "mushrooms"};
+		for (uint i = 0; i < ids.length(); i++)
+			if (mentions(words, {ids[i], aliases[i]})) return "source:" + ids[i];
+	}
+	return "";
+}
+
+bool missing_station(ServerCtx@ ctx, PlayerSession@ p, RecipeDef@ r, bool fire) {
+	if (fire) return r.requires_fire && !world_near_emitter_campfire(ctx, ctx.player_map(p), p.x, p.y, p.z);
+	return r.requires_bench && !world_near_structure(ctx, ctx.player_map(p), p.x, p.y, p.z, "craft_bench", 4.0);
+}
+
+string bot_recipe(ServerCtx@ ctx, PlayerSession@ p, RecipeDef@ r, bool more) {
+	if (@r == null) return "Check the field guide with Shift {inventory}.";
+	string response = item_name(r.output_id) + " takes ";
+	string missing;
+	for (uint i = 0; i < r.ing_ids.length(); i++) {
+		string id = r.ing_ids[i];
+		int need = r.ing_qtys[i], have = p.count_item(id);
+		if (i > 0) response += i + 1 == r.ing_ids.length() ? " and " : ", ";
+		response += need + " " + item_name(id).lower();
+		if (have < need) {
+			if (more && missing == "") {
+				for (uint j = 0; j < g_recipes.length(); j++) {
+					if (g_recipes[j].output_id == id) return bot_recipe(ctx, p, g_recipes[j], false);
+				}
+				if (id == "raw_meat" || id == "hide") return "Look for wildlife with Shift {target}. Hunt with {attack}, then use {interact} to pick up the drop.";
+				if (id == "raw_fish") return "Try a fishing rod or a cast net. " + resource_tip(ctx, p, "water");
+				return resource_tip(ctx, p, id == "iron_ore" ? "iron" : id);
+			}
+			if (missing != "") missing += ", ";
+			missing += (need - have) + " " + item_name(id).lower();
+		}
+	}
+	response += ".";
+	if (missing != "") response += " You still need " + missing + ".";
+	bool fire = missing_station(ctx, p, r, true), bench = missing_station(ctx, p, r, false);
+	if (fire || bench) response += " Stand near " + (bench && fire ? "a bench and a lit fire" : (bench ? "a crafting bench" : "a lit fire")) + ".";
+	else if (missing == "") response += p.can_receive(r.output_id, r.output_qty, r) ? " You can make it here with {craft}." : " Make room for it first.";
+	return response;
+}
+
+string bot_ready(ServerCtx@ ctx, PlayerSession@ p, bool held, bool more) {
+	string result;
+	int count = 0;
+	for (uint i = 0; i < g_recipes.length(); i++) {
+		RecipeDef@ r = g_recipes[i];
+		if (held && !fits_hands(r, p.left_hand_id, p.right_hand_id)) continue;
+		bool ok = true;
+		for (uint j = 0; j < r.ing_ids.length(); j++) {
+			if (p.count_item(r.ing_ids[j]) < r.ing_qtys[j]) ok = false;
+		}
+		if (!ok || missing_station(ctx, p, r, true) || missing_station(ctx, p, r, false) || !p.can_receive(r.output_id, r.output_qty, r)) continue;
+		count++;
+		if (count <= 3 || (more && count <= 6)) {
+			if (count == 4) result = "";
+			result += (result == "" ? "" : ", ") + item_name(r.output_id);
+		}
+	}
+	if (result == "") return held ? "Nothing ready with those hands. Try {combine} to see what's missing." :
+		"Nothing ready here. Try gathering two reeds for cord with {interact}.";
+	return "You can make " + result + ". " + (held ? "Try {combine}." : "Shift {craft} lists everything ready here.");
+}
+
+string field_advice(ServerCtx@ ctx, PlayerSession@ p, const string&in topic, bool more) {
+	if (topic.starts_with("source:")) return resource_tip(ctx, p, topic.substr(7));
+	if (topic.starts_with("recipe:")) return bot_recipe(ctx, p, find_recipe(topic.substr(7)), more);
+	if (topic == "ready") return bot_ready(ctx, p, false, more);
+	if (topic == "hands") {
+		if (p.left_hand_id == "" && p.right_hand_id == "") return "Both hands are empty. Open {inventory}, use Left or Right to hold materials and {combine} to combine them.";
+		if (more) return bot_ready(ctx, p, true, false);
+		return "Left, " + (p.left_hand_id == "" ? "empty" : item_name(p.left_hand_id)) +
+			". Right, " + (p.right_hand_id == "" ? "empty" : item_name(p.right_hand_id)) + ". {combine} checks recipes. Shift {combine} swaps hands.";
+	}
+	if (topic == "scan") return more ? "Shift {scan} lets you feel out the terrain. Arrows explore, Home centers and Enter marks a point." :
+		"Try {scan} for nearby targets or Shift {interact} to choose one thing to use. {sonar} checks ahead.";
+	if (topic == "rest") {
+		if (p.resting) return "You're resting. Stay fed and warm, near a fire or in shelter. Move to stand.";
+		return p.count_item("reed_mat") > 0 ? "{rest} rests on your mat. It'll help you warm up." : "Find a sheltered spot and press {rest}. A reed mat improves recovery.";
+	}
+	if (topic == "gear") return "Your pack uses " + p.inv.length() + " of " + MAX_INV_SLOTS + " slots. Open {inventory}, Tab through categories and press Space for details.";
+	if (topic == "gesture") return "Shift {who_near} opens gestures. Players within sixteen steps will hear you.";
+	if (topic == "belt") return "Highlight an item in {inventory} and press 4 to assign it. In the world use {belt_0} to select that item and {use_hand} to use it.";
+	if (topic == "net" || (topic == "fish" && (p.net_cast || (p.count_item("cast_net") > 0 && p.count_item("fishing_rod") == 0)))) {
+		if (p.count_item("cast_net") == 0) return bot_recipe(ctx, p, find_recipe("r_net"), more);
+		if (more) return resource_tip(ctx, p, "water");
+		if (p.net_cast) return "Wait for a splash and use {use_hand} to haul it in. You've got just over six seconds.";
+		return "Take your net to the bank. {use_hand} casts it. Hold still for a splash, then {use_hand} again. Two to four fish.";
+	}
+	if (topic == "shield") return "Hold a buckler in one hand and fight with the other. Face your opponent and hold {block} to guard.";
+	if (topic == "fuel") return "One wood buys four more minutes. Use Shift {interact} by your built campfire. You've got " + p.count_item("wood") + " wood.";
+	return "";
+}

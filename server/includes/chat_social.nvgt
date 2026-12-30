@@ -24,7 +24,8 @@ void chat_handle_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64 n
 	string text = strip_control_chars(raw_text, MAX_CHAT_LEN);
 
 	if (text.length() == 0) return;
-	if (!ctx.test_mode && now_ms - ps.last_chat_ms < CHAT_RATE_LIMIT_MS) {
+	if (!ctx.test_mode && ps.last_chat_ms > 0 && now_ms < ps.last_chat_ms + CHAT_RATE_LIMIT_MS &&
+		!(ctx.offline && (fetch_topic(talk_words(text)) == "fetch_cancel" || guide_topic(talk_words(text)) == "guide_cancel"))) {
 		ctx.send_speech(ps, MBUF_SYSTEM, true, "Slow down. Wait a moment before sending another message.");
 		return;
 	}
@@ -64,11 +65,13 @@ void chat_handle_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64 n
 		dest.last_pm_sender = ps.name;
 		chat_send_msg(ctx, dest, "pm_in", ps.name, ps.rank, text);
 		chat_send_msg(ctx, ps, "pm_out", dest.name, dest.rank, text);
+		if (@dest.survivor != null) survivor_reply(ctx, ps, "pm", dest.name, text, now_ms);
 		ctx.logger.log("PM", ps.name + " -> " + dest.name + " (len=" + text.length() + ")");
 		return;
 	}
 
 	if (scope == "local" || scope == "emote") {
+		if (ctx.offline && scope == "local") survivor_reply(ctx, ps, scope, "", text, now_ms);
 		for (uint i = 0; i < ctx.sessions.length(); i++) {
 			PlayerSession@ other = ctx.sessions[i];
 			if (!other.authed || other.peer_id == 0 || other.current_map != ps.current_map) continue;
@@ -81,6 +84,7 @@ void chat_handle_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64 n
 	}
 
 	if (scope == "team") {
+		if (ctx.offline) survivor_reply(ctx, ps, scope, "", text, now_ms);
 		MapInstance@ mi = ctx.player_map(ps);
 		string my_zone = @mi != null ? mi.map.zone_name_at(ps.x, ps.y, ps.z) : "Wilderness";
 		for (uint i = 0; i < ctx.sessions.length(); i++) {
@@ -100,9 +104,10 @@ void chat_handle_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64 n
 		PlayerSession@ other = ctx.sessions[i];
 		if (!other.authed || other.peer_id == 0) continue;
 		if (@other != @ps && player_is_blocking(other, sender_low)) continue;
-		chat_send_msg(ctx, other, "global", ps.name, ps.rank, text);
+		chat_send_msg(ctx, other, scope == "ooc" ? "ooc" : "global", ps.name, ps.rank, text);
 	}
-	ctx.logger.log("CHAT", ps.name + ": " + text);
+	if (ctx.offline) survivor_reply(ctx, ps, scope == "ooc" ? "ooc" : "global", "", text, now_ms);
+	else ctx.logger.log(scope == "ooc" ? "OOC" : "CHAT", ps.name + ": " + text);
 }
 
 void social_handle_report(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, int64 now_sec) {
@@ -141,6 +146,7 @@ void social_send_who(ServerCtx@ ctx, PlayerSession@ ps) {
 		if (entries.length() > 0) entries += ";";
 		MapInstance@ omi = ctx.player_map(other);
 		string zname = (@omi != null ? omi.map.name + " - " + omi.map.zone_name_at(other.x, other.y, other.z) : "Wilderness");
+		if (@other.survivor != null) zname += " (bot)";
 		string ftag = (@ps.account != null && ps.account.has_friend(other.name.lower())) ? "1" : "0";
 		entries += wire_escape(other.name) + ":" + wire_escape(zname) + ":" + other.rank + ":" + ftag;
 	}
@@ -190,6 +196,12 @@ void social_handle_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64
 	}
 	if (op == "profile") {
 		string lookup = target_raw.length() > 0 ? target_raw : ps.name;
+		PlayerSession@ online = ctx.find_session_by_name(lookup);
+		if (@online != null && @online.survivor != null) {
+			ctx.send_speech(ps, MBUF_SOCIAL, true, online.name + ", offline bot, " + online.survivor.role + ". "
+				+ ctx.player_map(online).map.name + ". Currently " + online.survivor.task + ". Health " + online.hp + ".");
+			return;
+		}
 		AccountRecord@ acc = ctx.accounts.find(lookup);
 		if (@acc == null) {
 			ctx.send_speech(ps, MBUF_SOCIAL, true, "No account named " + lookup + ".");
@@ -215,11 +227,12 @@ void social_handle_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64
 
 	if (op == "friend_add") {
 		AccountRecord@ tacc = ctx.accounts.find(target_raw);
-		if (@tacc == null) { ctx.send_speech(ps, MBUF_SOCIAL, true, "Player " + target_raw + " does not exist."); return; }
+		PlayerSession@ bot = ctx.find_session_by_name(target_raw);
+		if (@tacc == null && (@bot == null || @bot.survivor == null)) { ctx.send_speech(ps, MBUF_SOCIAL, true, "Player " + target_raw + " does not exist."); return; }
 		ps.account.add_friend(tlow);
 		ctx.accounts.dirty = true;
 		ctx.send_sfx_to(ps, "self", "ui/msg_social.ogg", ps.x, ps.y, ps.z, 0.8);
-		ctx.send_speech(ps, MBUF_SOCIAL, true, "Added " + tacc.name + " to friends.");
+		ctx.send_speech(ps, MBUF_SOCIAL, true, "Added " + (@tacc != null ? tacc.name : bot.name) + " to friends.");
 		return;
 	}
 	if (op == "friend_rem") {
@@ -230,12 +243,20 @@ void social_handle_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64
 	}
 	if (op == "block") {
 		ps.account.add_block(tlow);
+		if (!ps.account.has_blocked(tlow)) { ctx.send_speech(ps, MBUF_SOCIAL, true, "Block list full."); return; }
+		ctx.send_control(ps, pkt_2("BLOCKS", join_csv_lower(ps.account.blocked)));
+		PlayerSession@ other = ctx.find_session_by_name(target_raw);
+		if (@ctx.walk != null && ctx.walk.guide.lower() == tlow) end_walk(ctx);
+		if (@other != null && @other.survivor != null) other.survivor.follow("");
+		for (int i = int(ctx.conversations.length()) - 1; i >= 0; i--)
+			if (ctx.conversations[uint(i)].speaker.lower() == tlow) ctx.conversations.remove_at(uint(i));
 		ctx.accounts.dirty = true;
 		ctx.send_speech(ps, MBUF_SOCIAL, true, "Blocked " + target_raw + ". Their chat, whispers, and duel invites are hidden.");
 		return;
 	}
 	if (op == "unblock") {
 		ps.account.remove_block(tlow);
+		ctx.send_control(ps, pkt_2("BLOCKS", join_csv_lower(ps.account.blocked)));
 		ctx.accounts.dirty = true;
 		ctx.send_speech(ps, MBUF_SOCIAL, true, "Unblocked " + target_raw + ".");
 		return;
@@ -246,23 +267,39 @@ void social_handle_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64
 		ctx.send_speech(ps, MBUF_SOCIAL, true, target_raw + " is not online.");
 		return;
 	}
+	if ((op == "follow" || op == "stay") && @dest.survivor != null && !player_is_blocking(ps, tlow)) {
+		ctx.send_speech(ps, MBUF_SOCIAL, true, dest.name + ". " + companion_order(ctx, dest, ps, op == "follow"));
+		return;
+	}
+	if (op != "duel_ask" && op != "duel_acc") return;
+	if (@ps.arena != null || @dest.arena != null || ps.duel_until_ms > now_ms || dest.duel_until_ms > now_ms) {
+		ctx.send_speech(ps, MBUF_SOCIAL, true, "Finish the current fight before starting a duel.");
+		return;
+	}
+	if (player_is_blocking(ps, tlow) || player_is_blocking(dest, ps.name.lower())) {
+		ctx.send_speech(ps, MBUF_SOCIAL, true, "Duel unavailable.");
+		return;
+	}
 	if (op == "duel_ask") {
 		if (dest.current_map != ps.current_map) {
 			ctx.send_speech(ps, MBUF_SOCIAL, true, dest.name + " is on a different map.");
 			return;
 		}
-		if (player_is_blocking(dest, ps.name.lower())) {
-			ctx.send_speech(ps, MBUF_SOCIAL, true, dest.name + " is not accepting challenges from you.");
+		dest.duel_invite_from = ps.name;
+		dest.duel_invite_until = now_ms + 30000;
+		if (@dest.survivor != null) {
+			dest.survivor.follow("");
+			dest.survivor.next_strike = now_ms + 3500;
+			social_handle_packet(ctx, dest, {"SOCIAL", "duel_acc", ps.name}, now_ms);
 			return;
 		}
-		dest.duel_invite_from = ps.name;
 		ctx.send_sfx_to(dest, "self", "ui/msg_social.ogg", dest.x, dest.y, dest.z, 0.9);
 		ctx.send_speech(dest, MBUF_SOCIAL, true, ps.name + " challenged you to a duel! Open Social menu or accept to fight.");
 		ctx.send_speech(ps, MBUF_SOCIAL, false, "Duel challenge sent to " + dest.name + ".");
 		return;
 	}
 	if (op == "duel_acc") {
-		if (ps.duel_invite_from.lower() != tlow) {
+		if (ps.duel_invite_from.lower() != tlow || ps.duel_invite_until < now_ms) {
 			ctx.send_speech(ps, MBUF_SOCIAL, true, "No pending duel challenge from " + target_raw + ".");
 			return;
 		}

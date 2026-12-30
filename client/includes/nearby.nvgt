@@ -1,0 +1,126 @@
+// The survey and action list use normal client snapshots. Only the server
+// decides whether a target can be used when the choice arrives.
+void run_gestures(NetClient@ nc) {
+	menu m;
+	init_std_menu(m, "Gestures. Players within sixteen steps can hear you.");
+	m.add_item("Clap", "clap");
+	m.add_item("Whistle", "whistle");
+	m.add_item("Laugh", "laugh");
+	m.add_item("Yawn", "yawn");
+	m.add_item("Cancel", "__back");
+	string id = choose_field_item(m, nc);
+	if (id != "") nc.send_control(pkt_3("ACT", "gesture", id));
+}
+
+string nearby_id(NetClient@ nc, TrackerTarget@ t) {
+	string id = t.stable_id;
+	if (id.starts_with("res:") && t.dist <= 2.8) return id;
+	if (id.starts_with("obj:") && t.dist <= 2.7) return id;
+	if (id.starts_with("ent:d") && t.dist <= 2.5) return "drop:" + id.substr(5);
+	if (id.starts_with("wat:") && t.dist <= 3.0) return "drink";
+	return "";
+}
+
+class NearbyChoice {
+	string id;
+	string text;
+	NearbyChoice(const string&in id, const string&in text) { this.id = id; this.text = text; }
+}
+
+NearbyChoice@[] nearby_choices(NetClient@ nc) {
+	NearbyChoice@[] result;
+	if (!nc.map_loaded || !nc.snap_received) return result;
+	MapPortal@ gate = nc.map.find_portal_at(nc.my_x, nc.my_y, nc.my_z);
+	if (@gate != null) {
+		for (uint i = 0; i < nc.map.portals.length(); i++) {
+			if (@nc.map.portals[i] == @gate) result.insert_last(NearbyChoice("portal:" + i, "Travel through " + gate.label));
+		}
+	}
+	TrackerTarget@[] list = g_tracker.collect(nc, TRK_CAT_ALL, 3.0);
+	bool water = false;
+	for (uint i = 0; i < list.length(); i++) {
+		TrackerTarget@ rt = list[i];
+		string id = nearby_id(nc, rt);
+		if (id == "") continue;
+		string position = describe_target(rt.label, nc.my_facing, nc.my_x, nc.my_y, nc.my_z, rt.x, rt.y, rt.z);
+		if (id.starts_with("obj:")) {
+			for (uint j = 0; j < nc.objs.length(); j++) {
+				ClientObj@ o = nc.objs[j];
+				if (id != "obj:" + o.id) continue;
+				if (o.type != "wood_wall" && o.type != "wood_door" &&
+					nc.map.segment_occluded(nc.my_x, nc.my_y, nc.my_z + 1, rt.x, rt.y, rt.z + 0.6)) continue;
+				string verb = "Inspect ";
+				if (o.type == "wood_door") verb = o.is_open ? "Close " : "Open ";
+				else if (o.type == "chest") verb = "Open ";
+				else if (o.type == "campfire") verb = o.burning ? "Check fuel on " : "Relight with one wood, ";
+				result.insert_last(NearbyChoice(id, verb + position));
+				if (o.type == "campfire" && o.burning)
+					result.insert_last(NearbyChoice("fuel:" + o.id, "Add one wood to " + position));
+			}
+		} else if (id == "drink") {
+			if (water || nc.map.segment_occluded(nc.my_x, nc.my_y, nc.my_z + 1, rt.x, rt.y, rt.z + 0.5)) continue;
+			water = true;
+			result.insert_last(NearbyChoice("drink", "Drink from " + position));
+			if (nc.count_inv("water_flask_empty") > 0) result.insert_last(NearbyChoice("fill", "Fill one flask from " + position));
+		} else {
+			if (nc.map.segment_occluded(nc.my_x, nc.my_y, nc.my_z + 1, rt.x, rt.y, rt.z + 0.6)) continue;
+			string verb = id.starts_with("drop:") ? "Pick up " : (rt.label == "signal" ? "Activate " : "Gather from ");
+			if (id.starts_with("res:") && nc.depleted(uint(parse_int(id.substr(4))))) verb = "Check ";
+			result.insert_last(NearbyChoice(id, verb + position));
+		}
+	}
+	return result;
+}
+
+void run_nearby_actions(NetClient@ nc) {
+	string slug = nc.current_map_slug;
+	NearbyChoice@[] choices = nearby_choices(nc);
+	if (choices.length() == 0) { say(nc.profile.key_hint("Nothing within reach. Use {scan} to look farther."), true); return; }
+	menu m;
+	init_std_menu(m, "Within reach. %0 actions.");
+	for (uint i = 0; i < choices.length(); i++) m.add_item(choices[i].text, choices[i].id);
+	string id = choose_field_item(m, nc);
+	if (id == "" || slug != nc.current_map_slug) return;
+	nc.send_control(pkt_4("ACT", "inspect", slug, id));
+}
+
+void run_nearby_menu(NetClient@ nc) {
+	int cat = TRK_CAT_ALL;
+	string slug = nc.current_map_slug;
+	g_audio.play_ui_cue("ui/look.ogg", 0.55f);
+	while (nc.state == CONN_READY && slug == nc.current_map_slug) {
+		TrackerTarget@[] list = g_tracker.collect(nc, cat);
+		menu m;
+		init_std_menu(m, "Nearby. " + tracker_cat_name(cat) + ", " + list.length() + ". Tab for categories. Space to listen. Enter to track.");
+		for (uint i = 0; i < list.length(); i++) {
+			TrackerTarget@ rt = list[i];
+			m.add_item(describe_target(rt.label, nc.my_facing, nc.my_x, nc.my_y, nc.my_z, rt.x, rt.y, rt.z), rt.stable_id);
+		}
+		if (list.length() == 0) m.add_item("None in range. Tab to switch.", "__empty");
+		bool refresh = false;
+		while (nc.state == CONN_READY && slug == nc.current_map_slug) {
+			wait(5); pump_menu_net(nc);
+			if (nc.state != CONN_READY || slug != nc.current_map_slug) return;
+			if (key_pressed(KEY_TAB)) {
+				cat = (cat + ((key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT)) ? -1 : 1) + TRK_CAT_COUNT) % TRK_CAT_COUNT;
+				refresh = true; break;
+			}
+			if (key_pressed(KEY_SPACE) && m.focused_item >= 0 && list.length() > 0) {
+				TrackerTarget@ t = g_tracker.find_by_id(nc, m.get_item_id(m.focused_item), TRACKER_MAX_DIST);
+				if (@t == null) { say("No longer in range.", true); continue; }
+				g_audio.play_world_sfx("world", "ui/sonar_ping.ogg", t.x, t.y, t.z, 0.9f, true);
+				string line = describe_target(t.label, nc.my_facing, nc.my_x, nc.my_y, nc.my_z, t.x, t.y, t.z);
+				if (nc.map.segment_occluded(nc.my_x, nc.my_y, nc.my_z + 1, t.x, t.y, t.z + 1)) line += " Behind a barrier.";
+				say(line, true); continue;
+			}
+			if (!m.monitor()) break;
+		}
+		if (refresh) continue;
+		if (m.selected_item_id == "" || m.selected_item_id == "__empty" || slug != nc.current_map_slug || nc.state != CONN_READY) return;
+		TrackerTarget@ t = g_tracker.find_by_id(nc, m.selected_item_id, TRACKER_MAX_DIST);
+		if (@t == null) { say("No longer in range.", true); continue; }
+		g_tracker.set_target(nc, t, !t.stable_id.starts_with("ent:") && !t.stable_id.starts_with("obj:"));
+		g_tracker.read_tracked(nc);
+		return;
+	}
+}

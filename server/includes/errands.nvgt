@@ -1,0 +1,116 @@
+// A camp survivor can collect one real harvest and return it to the player.
+// The order is local, temporary and independent of the saved escort flag.
+const string[] fetch_materials = {"wood", "stone", "reeds", "berries", "herbs", "mushroom", "fruit", "shell"};
+
+string fetch_topic(const string&in words) {
+	if (mentions(words, {"cancel pickup", "cancel delivery", "stop fetching", "cancel fetch", "never mind"})) return "fetch_cancel";
+	if (mentions(words, {"delivery status", "how far along", "how is the pickup"})) return "fetch_status";
+	if (!mentions(words, {"fetch", "bring me", "get me", "gather for me", "pick up some", "collect for me"}) ||
+		mentions(words, {"not", "don t", "stop", "never"})) return "";
+	string[] alias = {"logs", "rocks", "reed", "berry", "herb", "mushrooms", "dates", "shells"};
+	for (uint i = 0; i < fetch_materials.length(); i++) {
+		if (mentions(words, {fetch_materials[i], alias[i], item_name(fetch_materials[i]).lower()})) return "fetch:" + fetch_materials[i];
+	}
+	return "fetch_help";
+}
+
+int fetch_source(MapInstance@ mi, PlayerSession@ bot, const string&in id) {
+	int best = -1;
+	double distance = 25.0;
+	for (uint i = 0; i < mi.nodes.length(); i++) {
+		ResourceNode@ n = mi.nodes[i];
+		if (n.charges < 2 || material_from_node(n.type) != id || abs(n.z - bot.z) > 1.0) continue;
+		if (!survivor_can_step(mi.map, round_coord(n.x), round_coord(n.y), n.z)) continue;
+		double d = get_3d_distance(bot.x, bot.y, bot.z, n.x, n.y, n.z);
+		if (d < distance) { best = int(i); distance = d; }
+	}
+	return best;
+}
+
+string fetch_order(ServerCtx@ ctx, PlayerSession@ bot, PlayerSession@ human, const string&in topic, uint64 now) {
+	SurvivorMind@ b = bot.survivor;
+	if (!ctx.offline || @b == null) return "";
+	if (topic == "fetch_help") return "Ask me to fetch wood, stone, reeds, berries, herbs, mushrooms, dates or shells. I'll take one harvest from a nearby source.";
+	if (topic == "fetch_cancel") {
+		if (b.order == "") return "I'm free right now.";
+		b.finish_order();
+		bot.input_mask = 0;
+		return "All right. I've stopped the pickup.";
+	}
+	if (b.order != "") return b.cargo > 0 ? "On my way back with " + b.cargo + " " + item_name(b.order) + "." :
+		"I'm still looking for " + item_name(b.order) + ".";
+	if (topic == "fetch_status") return "I'm free right now.";
+	if (@human.arena != null || @bot.arena != null || human.duel_opponent != "" || bot.duel_opponent != "") return "Ask me when we're both out of combat.";
+	if (bot.current_map != human.current_map || get_3d_distance(bot.x, bot.y, bot.z, human.x, human.y, human.z) > 25)
+		return "Come within twenty five steps first. I'm in " + ctx.player_map(bot).map.name + ".";
+	if (now < b.next_pickup) return "Give me " + int((b.next_pickup - now + 999) / 1000) + " seconds before another run.";
+	string id = topic.substr(6);
+	if (fetch_materials.find(id) < 0) return "Try asking for wood or reeds.";
+	MapInstance@ mi = ctx.player_map(bot);
+	int index = fetch_source(mi, bot, id);
+	if (index < 0) return "I can't find spare " + item_name(id) + " nearby. I leave the last harvest for you.";
+	b.order = id;
+	b.source = index;
+	b.cargo = 0;
+	b.due = now + 48000;
+	b.resource = -1;
+	b.route.resize(0);
+	b.pause_until = 0;
+	b.task = "collecting " + item_name(id).lower() + " for " + human.name;
+	ResourceNode@ source = mi.nodes[uint(index)];
+	return "I'll get " + item_name(id) + " from " + round_coord(source.x) + ", " + round_coord(source.y) + ". Stay close. Say cancel pickup if you change your mind.";
+}
+
+void end_pickup(ServerCtx@ ctx, PlayerSession@ bot, PlayerSession@ human, const string&in text) {
+	bot.survivor.finish_order();
+	bot.input_mask = 0;
+	ctx.send_speech(human, MBUF_SOCIAL, false, bot.name + ". " + text);
+}
+
+void work_pickup(ServerCtx@ ctx, MapInstance@ mi, PlayerSession@ bot, PlayerSession@ human, uint64 now) {
+	SurvivorMind@ b = bot.survivor;
+	if (now >= b.due || b.source < 0 || uint(b.source) >= mi.nodes.length()) {
+		end_pickup(ctx, bot, human, "I couldn't finish the trip. Let's meet on open ground and try again.");
+		return;
+	}
+	if (b.cargo == 0) {
+		ResourceNode@ node = mi.nodes[uint(b.source)];
+		if (node.charges < 2 || material_from_node(node.type) != b.order) {
+			b.source = fetch_source(mi, bot, b.order);
+			b.route.resize(0);
+			if (b.source < 0) end_pickup(ctx, bot, human, "The patch is almost empty. I left the last harvest for you.");
+			return;
+		}
+		if (get_3d_distance(bot.x, bot.y, bot.z, node.x, node.y, node.z) > 2.3 ||
+			mi.map.segment_occluded(bot.x, bot.y, bot.z + 1, node.x, node.y, node.z + 0.6)) {
+			survivor_walk(bot, mi, node.x, node.y, now, true);
+			return;
+		}
+		if (now < bot.last_gather_ms + 650) return;
+		int before = bot.count_item(b.order);
+		world_handle_gather(ctx, bot, now, "res:" + b.source);
+		b.cargo = bot.count_item(b.order) - before;
+		if (b.cargo <= 0) { end_pickup(ctx, bot, human, "I couldn't collect that."); return; }
+		b.route.resize(0);
+		b.next_pickup = now + 35000;
+		b.task = "bringing " + item_name(b.order).lower() + " back to " + human.name;
+		return;
+	}
+	if (get_3d_distance(bot.x, bot.y, bot.z, human.x, human.y, human.z) > 2.5 ||
+		mi.map.segment_occluded(bot.x, bot.y, bot.z + 1, human.x, human.y, human.z + 1)) {
+		survivor_walk(bot, mi, human.x, human.y, now, true);
+		return;
+	}
+	if (!human.can_receive(b.order, b.cargo)) {
+		if (!b.awaiting_space) ctx.send_speech(human, MBUF_SOCIAL, false, bot.name + " is waiting. Make room for " + item_name(b.order) + ".");
+		b.awaiting_space = true;
+		return;
+	}
+	if (bot.count_item(b.order) < b.cargo) { end_pickup(ctx, bot, human, "I lost the supplies."); return; }
+	string result = "Here you go. " + b.cargo + " " + item_name(b.order) + ".";
+	if (!human.add_item(b.order, b.cargo)) return;
+	bot.remove_item(b.order, b.cargo);
+	ctx.send_inv(human);
+	ctx.send_sfx_to(human, "self", "world/trade.ogg", bot.x, bot.y, bot.z);
+	end_pickup(ctx, bot, human, result);
+}

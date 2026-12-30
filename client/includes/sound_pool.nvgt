@@ -96,7 +96,7 @@ class sound_pool_item {
 				return;
 			}
 			if (total_distance <= float(max_distance) and handle.active == false) {
-				handle.load(filename, @packfile != null ? @packfile : @sound_default_pack);
+				handle.stream(filename, @packfile != null ? @packfile : @sound_default_pack);
 				if (handle.active == true) {
 					handle.set_hrtf(item_hrtf);
 					if (@item_mixer != null) handle.set_mixer(item_mixer);
@@ -310,7 +310,11 @@ class sound_pool {
 					return slot;
 				}
 			}
-			items[slot].handle.load(items[slot].filename, @items[slot].packfile != null ? @items[slot].packfile : @sound_default_pack);
+			// A waterfall or river can be several minutes long. Decode loops
+			// as they run instead of loading the whole recording on map entry.
+			pack_interface@ source = @items[slot].packfile != null ? @items[slot].packfile : @sound_default_pack;
+			if (looping) items[slot].handle.stream(items[slot].filename, source);
+			else items[slot].handle.load(items[slot].filename, source);
 			if (items[slot].handle.active == false) {
 				items[slot].reset();
 				return -1;

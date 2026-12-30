@@ -1,0 +1,21 @@
+M|Breakwater Ring|40|40|-3|12|wood|ambience/harbour.ogg|1|0|0|day
+S|South dock|20|5|0|0
+S|North dock|20|35|0|180
+S|East jetty|35|20|0|270
+S|West jetty|5|20|0|90
+S|South west pier|7|7|0|45
+S|North east pier|33|33|0|225
+S|South east pier|33|7|0|315
+S|North west pier|7|33|0|135
+P|Boardwalk|0|0|40|40|0|0|wood|floor|0|y|1
+Z|Timber ring|0|0|40|40|-3|12|wood|ambience/harbour.ogg|0|none
+Z|Mooring circle|15|15|25|25|-1|8|metal|ambience/harbour.ogg|0|none
+Z|West beach|1|12|9|28|-1|8|sand|ambience/harbour.ogg|0|none
+Z|East beach|31|12|39|28|-1|8|sand|ambience/harbour.ogg|0|none
+W|Port crate|12|12|14|16|0|3|wood|1
+W|Bow crate|24|12|28|14|0|3|wood|1
+W|Starboard crate|26|24|28|28|0|3|wood|1
+W|Stern crate|12|26|16|28|0|3|wood|1
+L|Shallow sluice west|8|18|16|21|-1|0|shallow|ambience/river_loop.ogg
+L|Shallow sluice east|24|19|32|22|-1|0|shallow|ambience/river_loop.ogg
+A|North surf|ambience/river_loop.ogg|20|38|0|25|0.26

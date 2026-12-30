@@ -1,0 +1,166 @@
+// Dialogue combines the speaker's own plans, actual positions and inventory
+// with short authored exchanges. It also works without a speech synthesizer.
+#include "conversation.nvgt"
+#include "field_advice.nvgt"
+
+string talk_direction(PlayerSession@ human, double x, double y) {
+	double d = get_2d_distance(human.x, human.y, x, y);
+	if (d < 1) return "right here";
+	double bearing = bearing_to(human.x, human.y, x, y);
+
+	string label = compass_name(bearing);
+	return "" + round_coord(d) + " steps " + label;
+}
+
+string resource_tip(ServerCtx@ ctx, PlayerSession@ human, const string&in topic) {
+	MapInstance@ mi = ctx.player_map(human);
+	string thing = item_name(topic);
+	if (topic == "wood") thing = "Wood";
+	else if (topic == "reeds") thing = "Reeds";
+	else if (topic == "stone") thing = "Stone";
+	else if (topic == "iron") thing = "Iron ore";
+	else if (topic == "water") thing = "Water";
+	double best = 1e6, tx = 0, ty = 0, tz = 0;
+	ResourceNode@ first_ready;
+	for (uint i = 0; i < mi.nodes.length(); i++) {
+		ResourceNode@ n = mi.nodes[i];
+		if (material_from_node(n.type) != (topic == "iron" ? "iron_ore" : topic)) continue;
+		if (n.charges == 0) {
+			if (@first_ready == null || n.next_respawn_ms < first_ready.next_respawn_ms) @first_ready = n;
+			continue;
+		}
+		double d = get_3d_distance(human.x, human.y, human.z, n.x, n.y, n.z);
+		if (d < best) { best = d; tx = n.x; ty = n.y; tz = n.z; }
+	}
+	if (topic == "water") {
+		for (uint i = 0; i < mi.map.waters.length(); i++) {
+			MapWater@ w = mi.map.waters[i];
+			double x = clampd(human.x, w.min_x, w.max_x), y = clampd(human.y, w.min_y, w.max_y);
+			double d = get_3d_distance(human.x, human.y, human.z, x, y, w.max_z);
+			if (d < best) { best = d; tx = x; ty = y; tz = w.max_z; }
+		}
+	}
+	if (best > 10000) {
+		if (topic == "water") return "No water here that I can see. Buy a flask at an outpost.";
+		if (@first_ready != null && first_ready.next_respawn_ms > ctx.world_ms) {
+			int seconds = int((first_ready.next_respawn_ms - ctx.world_ms + 999) / 1000);
+			return thing + " should be back in " + seconds + " seconds at " + round_coord(first_ready.x) + ", " + round_coord(first_ready.y) + ".";
+		}
+		return thing + " is scarce here right now. Try an outpost market.";
+	}
+	string height = abs(human.z - tz) < 1 ? "" : ", height " + round_coord(tz);
+	string tip = " Use {interact} there.";
+	if (topic == "iron" || topic == "crystal") tip = " Take a pickaxe.";
+	return thing + ", " + talk_direction(human, tx, ty) + height + ", " + round_coord(tx) + ", " + round_coord(ty) + "." + tip;
+}
+
+string conversation_answer(ServerCtx@ ctx, PlayerSession@ human, PlayerSession@ bot, const string&in topic, bool more, uint64 now, uint turn) {
+	SurvivorMind@ b = bot.survivor;
+	MapInstance@ mi = ctx.player_map(human);
+	MapInstance@ home = ctx.player_map(bot);
+	string zone = home.map.zone_name_at(bot.x, bot.y, bot.z);
+	string place = home.map.name + ", " + zone;
+	if (topic.starts_with("guide")) return guide_answer(ctx, bot, human, topic, now);
+	if (@ctx.walk != null && ctx.walk.guide == bot.name) {
+		if (topic.starts_with("fetch:")) return "I'm your guide right now. Say stop guiding before sending me for supplies.";
+		if (topic == "activity") return guide_answer(ctx, bot, human, "guide_status", now);
+	}
+	if (topic.starts_with("fetch")) return fetch_order(ctx, bot, human, topic, now);
+	if (topic == "activity" && b.order != "") return "I'm " + b.task + ".";
+	string advice = field_advice(ctx, human, topic, more);
+	if (advice != "") return advice;
+	if (topic == "follow" || topic == "stay") return companion_order(ctx, bot, human, topic == "follow");
+	if (topic == "share") return share_with_player(ctx, bot, human, now);
+	if (topic == "favour") {
+		int i = favour_people.find(bot.name);
+		if (i < 0) return "I stick to PK. Try a camp survivor like Mira.";
+		if (@human.account.local != null && (human.account.local.favours & (1 << i)) != 0)
+			return favour_thanks[uint(i)];
+		if (more) return "Meet me in " + place + ". Hand it in under Requests on {expeditions}.";
+		return favour_requests[uint(i)] + " " + favour_pay[uint(i)] + " coins. {expeditions}, Requests.";
+	}
+	if (topic == "location") {
+		if (human.current_map != bot.current_map) return "I'm at " + place + ".";
+		return zone + ", " + talk_direction(human, bot.x, bot.y) + " from you.";
+	}
+	if (topic == "lost") {
+		string here = mi.map.zone_name_at(human.x, human.y, human.z);
+		MapSpawn@ sp = mi.map.spawns[0];
+		return here + ", " + mi.map.name + ". " + "The first spawn is " + talk_direction(human, sp.x, sp.y) + ".";
+	}
+	if (topic == "activity" || topic == "identity") {
+		if (b.follows == human.name) return "Right behind you, keeping an ear out for wildlife.";
+		if (b.target != "" && b.windup != 0) return "Just spotted " + b.target + ". Wish me luck!";
+		if (b.resource >= 0 && topic == "activity") return "Gathering supplies in " + zone + ". I've got " + bot.count_item("wood") + " wood so far.";
+		return "I'm " + bot.name + ", a " + b.role + " bot. I'm " + b.task + " in " + home.map.name + ".";
+	}
+	if (topic == "mood") {
+		if (bot.hp < 60) return "A little bruised. Only " + bot.hp + " health left.";
+		if (ctx.is_map_raining(home)) return "Damp. Very damp. How about you?";
+		return "Good! Taking a breather over in " + zone + ". How are you?";
+	}
+	if (topic == "weather") {
+		string time = ctx.is_map_night(mi) ? "night" : "day";
+		string rain = ctx.is_map_raining(mi) ? "rain" : "dry skies";
+		return mi.map.name + ", " + time + " and " + rain + ". Your warmth is " + human.warmth + ".";
+	}
+	if (topic == "water" || topic == "wood" || topic == "reeds" || topic == "stone" || topic == "iron") {
+		if (!more) return resource_tip(ctx, human, topic);
+		if (topic == "water") return "Stand in the water and use {interact}. You'll fill any empty flasks before taking a drink.";
+		if (topic == "iron") return "Make a pickaxe with two wood and three stone. Select it with {hand_left} or {hand_right} before mining.";
+		return "Browse with {trk_prev} or {trk_next}. {trk_track} tracks, {trk_read} reads the distance.";
+	}
+	if (topic == "rod" || (topic == "fish" && human.count_item("fishing_rod") == 0 && !more)) {
+		if (more) return resource_tip(ctx, human, human.count_item("reeds") < 2 ? "reeds" : "wood");
+		return "Press {craft}. A fishing rod takes two wood and two reeds. You've got " + human.count_item("wood") + " wood and " + human.count_item("reeds") + " reeds.";
+	}
+	if (topic == "fish") {
+		if (human.fish_bite > 0) return "Don't move. At the bite cue you have three seconds to press {use_hand}.";
+		if (more && human.count_item("fishing_rod") > 0) return resource_tip(ctx, human, "water");
+		return "Select your rod within three steps of water. {use_hand} casts. Listen for the bite and press {use_hand} again.";
+	}
+	if (topic == "food") {
+		if (more || human.count_item("raw_fish") > 0) return "Press {craft} near a fire. Fish, two mushrooms and an herb make a good stew.";
+		return "You've got " + human.count_item("berries") + " berries. Use {inventory} and Enter to eat. Try asking someone close by to share food.";
+	}
+	if (topic == "cold") {
+		if (more) return "Four reeds and two hides make a coat. Press Enter on it in your pack.";
+		return "Warmth is at " + human.warmth + ". Press Enter on your torch in your pack, or find a fire.";
+	}
+	if (topic == "heal") return more || human.is_fractured(now) ?
+		"Two wood and an herb make a splint for fractures. A bandage works too." :
+		("You're on " + human.hp + " health. Two reeds and an herb make a dressing.");
+	if (topic == "pk") {
+		if (@human.arena != null) return "You're on " + human.arena.score + " of 5 points. {target} picks a rival, {face} faces them.";
+		if (more) return "{hand_left} sword, {hand_right} bow, {spear} spear. Guard with {block} when you hear someone winding up.";
+		return "{expeditions} at a safe outpost, then PK. Breakwater is good for melee. First to five, and your pack stays safe.";
+	}
+	if (topic == "bow") return @human.arena != null ?
+		("{hand_right}, then {target} and {face} to aim. Fire with {attack}. You've got " + human.arena.arrows + " arrows.") :
+		("At a bench, four wood and a hide make a bow. Two wood and one stone make six arrows.");
+	if (topic == "build") return more ? "A bench takes six wood and two stone. Place it by a fire if you want to forge a sword." :
+		("Start with a campfire. Four wood, two stone. Make it with {craft}, place it with {build}.");
+	if (topic == "trade") {
+		if (more) return "I collect shells by the Saltwind pier. Four coins each.";
+		return "Open the market with {expeditions} in a safe area. You have " + human.account.coins + " coins.";
+	}
+	if (topic == "signal") {
+		int next = outpost_ids.find(mi.slug) - 1;
+		if (next < 0 || next >= 5 || (human.account.journal & (1 << next)) != 0) {
+			next = 0;
+			while (next < 5 && (human.account.journal & (1 << next)) != 0) next++;
+		}
+		if (next == 5) return "All five are back up! We can hear the signals from here.";
+
+		return "Use {interact} at the station. " + signal_hints[uint(next)];
+	}
+	if (topic == "travel") return more ? "Track a gate and press {interact} when you're standing inside it." :
+		("{expeditions} at a safe outpost. I'm at " + place + ". You can also use portals.");
+	if (topic == "tracker") return "Ctrl {trk_next} changes category. Browse with {trk_prev} and {trk_next}. {trk_track} tracks. {face} turns to face it.";
+	if (topic == "help") return more ? "{journal} opens the journal. Start with a rod. Ask where to find reeds." :
+		("{coords} for location, {vitals} for health. {interact} gathers, {inventory} opens your pack. Ask me about fishing, travel or PK.");
+	if (topic == "keys") return more ? "{landmarks} lists landmarks, {trk_read} reads the distance, {face} faces your target and {sonar} is sonar." :
+		("{help} has guides for each activity and a list of your own key bindings.");
+	if (topic == "save") return "Offline games autosave locally. Ctrl S saves right away.";
+	return small_talk(topic, uint(b.personality), turn, more, zone);
+}

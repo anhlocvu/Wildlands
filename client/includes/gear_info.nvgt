@@ -1,0 +1,173 @@
+// Item names, filters and capacity previews shared by the pack and field guide.
+string[] gear_categories = {"All", "Food and drink", "Materials", "Tools", "Weapons and ammunition", "First aid", "Armor", "Building kits"};
+
+int gear_category(const string&in id) {
+	ItemDef@ d = find_item(id);
+	if (@d == null) return 0;
+	if (d.category == "food" || d.category == "drink") return 1;
+	if (d.category == "raw") return 2;
+	if (d.category == "tool") return 3;
+	if (d.category == "weapon" || d.category == "ammo") return 4;
+	if (d.category == "med") return 5;
+	if (d.category == "armor") return 6;
+	if (d.category == "kit") return 7;
+	return 0;
+}
+
+string gear_name(NetClient@ nc, const string&in id) {
+	if (id == "") return "empty";
+	return item_name(id);
+}
+
+string hands_summary(NetClient@ nc) {
+	return "Left, " + gear_name(nc, nc.left_hand_id) + (nc.active_hand == 1 ? ", active" : "") +
+		". Right, " + gear_name(nc, nc.right_hand_id) + (nc.active_hand == 2 ? ", active" : "") +
+		". Armor, " + gear_name(nc, nc.equipped_armor_id) + ".";
+}
+
+int pack_index(NetClient@ nc, const string&in id) {
+	for (uint i = 0; i < nc.inv.length(); i++) if (nc.inv[i].id == id) return int(i);
+	return -1;
+}
+
+string pack_label(NetClient@ nc, const string&in id) {
+	string label = gear_name(nc, id) + ", " + nc.count_inv(id);
+	if (nc.left_hand_id == id) label += nc.active_hand == 1 ? ", active left" : ", left";
+	if (nc.right_hand_id == id) label += nc.active_hand == 2 ? ", active right" : ", right";
+	if (nc.equipped_armor_id == id) label += ", worn";
+	for (uint i = 0; i < nc.profile.belt.length(); i++) {
+		if (nc.profile.belt[i] == id) label += ", shortcut " + nc.profile.binding_name("belt_" + i);
+	}
+	return label;
+}
+
+// Bit 0 is heat, bit 1 is a bench. Some recipes need both.
+int missing_stations(NetClient@ nc, RecipeDef@ rec) {
+	if (!rec.requires_bench && !rec.requires_fire) return 0;
+	bool fire = !rec.requires_fire, bench = !rec.requires_bench;
+	if (!fire && nc.map_loaded) {
+		for (uint i = 0; i < nc.map.emitters.length(); i++) {
+			MapEmitter@ e = nc.map.emitters[i];
+			if (e.sound_file.find("campfire") >= 0 && get_3d_distance(nc.my_x, nc.my_y, nc.my_z, e.x, e.y, e.z) <= 4.5) { fire = true; break; }
+		}
+	}
+	for (uint i = 0; i < nc.objs.length() && (!fire || !bench); i++) {
+		ClientObj@ o = nc.objs[i];
+		double d = get_3d_distance(nc.my_x, nc.my_y, nc.my_z, o.x, o.y, o.z);
+		if (o.type == "campfire" && o.burning && d <= 4.5) fire = true;
+		if (o.type == "craft_bench" && d <= 4.0) bench = true;
+	}
+	return (fire ? 0 : 1) | (bench ? 0 : 2);
+}
+
+bool has_station(NetClient@ nc, RecipeDef@ rec) {
+	return missing_stations(nc, rec) == 0;
+}
+
+int material_limit(NetClient@ nc, RecipeDef@ rec) {
+	int n = nc.field_actions ? 20 : 1;
+	for (uint i = 0; i < rec.ing_ids.length(); i++)
+		n = clampi(nc.count_inv(rec.ing_ids[i]) / rec.ing_qtys[i], 0, n);
+	return n;
+}
+
+// A larger batch can free a slot that one batch would leave occupied.
+bool batch_fits(NetClient@ nc, RecipeDef@ r, int n) {
+	return n > 0 && n <= material_limit(nc, r) && has_station(nc, r) &&
+		pack_can_receive(nc.inv, r.output_id, n * r.output_qty, batch_cost(r, n));
+}
+
+int largest_batch(NetClient@ nc, RecipeDef@ r) {
+	if (!has_station(nc, r)) return 0;
+	for (int i = material_limit(nc, r); i > 0; i--)
+		if (pack_can_receive(nc.inv, r.output_id, i * r.output_qty, batch_cost(r, i))) return i;
+	return 0;
+}
+
+string recipe_description(NetClient@ nc, RecipeDef@ r, bool detailed = false, int batches = 1) {
+	string text = gear_name(nc, r.output_id);
+	if (r.output_qty * batches > 1) text += " x" + (r.output_qty * batches);
+	int limit = largest_batch(nc, r);
+	if (limit >= batches && batch_fits(nc, r, batches)) text += ", ready";
+	else if (limit > batches) text += ", choose a larger batch for space";
+	else if (material_limit(nc, r) >= batches && has_station(nc, r)) text += ", pack full";
+	else text += ", missing";
+	int missing = missing_stations(nc, r);
+	if (missing == 3) text += " a lit fire and a crafting bench";
+	else if (missing == 1) text += " a lit fire";
+	else if (missing == 2) text += " a crafting bench";
+	else if (detailed && r.requires_fire && r.requires_bench) text += ", fire and bench nearby";
+	else if (detailed && (r.requires_fire || r.requires_bench)) text += r.requires_fire ? ", fire nearby" : ", bench nearby";
+	for (uint k = 0; k < r.ing_ids.length(); k++) {
+		int have = nc.count_inv(r.ing_ids[k]), need = r.ing_qtys[k] * batches;
+		if (detailed) text += ". " + gear_name(nc, r.ing_ids[k]) + ", need " + need + ", have " + have;
+		else if (have < need) text += ", " + (need - have) + " " + gear_name(nc, r.ing_ids[k]);
+	}
+	if (detailed && limit > 0) text += ". Up to " + limit + (limit == 1 ? " batch" : " batches");
+	return text + ".";
+}
+
+string gear_details(NetClient@ nc, const string&in id) {
+	ItemDef@ d = find_item(id);
+	if (@d == null) return "No item.";
+	string info = pack_label(nc, id) + ". " + gear_categories[uint(gear_category(id))] + ".";
+	if (d.damage > 0) info += " Damage " + d.damage + ", reach " + d.range + ", cooldown " + d.cooldown_ms + " milliseconds.";
+	if (d.category == "food" || d.category == "drink" || d.category == "med") {
+		if (d.heal_hp != 0) info += (d.heal_hp > 0 ? " Health plus " : " Health minus ") + abs(d.heal_hp) + ".";
+		if (d.feed_hunger != 0) info += " Food " + d.feed_hunger + ".";
+		if (d.quench_thirst != 0) info += " Hydration " + d.quench_thirst + ".";
+		if (d.warmth_boost != 0) info += " Warmth " + d.warmth_boost + ".";
+	}
+	if (id == "buckler") info += nc.profile.key_hint(" Hold in either hand. Guard with {block} facing your attacker.");
+	if (id == "splint") info += " Mends fractures.";
+	if (id == "wooden_bow") info += " Carry arrows.";
+	if (id == "iron_vest") info += " Reduces incoming damage by about a quarter.";
+	if (id == "winter_coat") info += " Helps in cold weather.";
+	if (id == "reed_mat") info += nc.profile.key_hint(" Carry one for warmth and stronger recovery when resting with {rest}.");
+	if (id == "cast_net" || id == "fishing_rod") info += nc.profile.key_hint(" At water, {use_hand} casts. Stand still, then {use_hand} again on the signal.") +
+		(id == "cast_net" ? " Two to four fish, six seconds to react." : " One or two fish, three seconds to react.");
+	if (id == "stone_pickaxe" || id == "iron_axe") info += nc.profile.key_hint(" Use {use_hand} near rock, iron or crystals to mine.");
+	if (id == "stone_axe" || id == "iron_axe") info += nc.profile.key_hint(" Use {use_hand} near wood to gather.");
+	if (id == "water_flask_empty" || id == "water_flask_full") info += nc.profile.key_hint(" Use {use_hand} to drink when full or refill by water when empty.");
+	if (id == "torch") info += " Hold in either hand for warmth.";
+	if (d.category == "kit") info += " Use to build ahead of you.";
+	int uses = 0;
+	for (uint i = 0; i < g_recipes.length(); i++) {
+		RecipeDef@ r = g_recipes[i];
+		if (!nc.field_actions && field_recipe(r)) continue;
+		if (r.ing_ids.find(id) >= 0) uses++;
+	}
+	if (uses > 0) info += " Used in " + uses + (uses == 1 ? " recipe." : " recipes.");
+	return info;
+}
+
+string[] gear_ids(NetClient@ nc, int category, bool guide) {
+	string[] ids;
+	uint n = guide ? g_items.length() : nc.inv.length();
+	for (uint i = 0; i < n; i++) {
+		string id = guide ? g_items[i].id : nc.inv[i].id;
+		if (category != 0 && gear_category(id) != category) continue;
+		if (ids.find(id) < 0 && @find_item(id) != null) ids.insert_last(id);
+	}
+	return ids;
+}
+
+TrackerTarget@ closest_source(NetClient@ nc, const string&in id) {
+	TrackerTarget@ best;
+	bool best_empty = true;
+	if (!nc.map_loaded) return null;
+	for (uint i = 0; i < nc.map.resources.length(); i++) {
+		MapResourceSpawn@ source = nc.map.resources[i];
+		if (material_from_node(source.type) != id) continue;
+		double dist = get_3d_distance(nc.my_x, nc.my_y, nc.my_z, source.x, source.y, source.z);
+		bool empty = nc.depleted(i);
+		if (@best != null && ((!best_empty && empty) || (best_empty == empty && best.dist <= dist))) continue;
+		best_empty = empty;
+		@best = TrackerTarget();
+		best.stable_id = "res:" + i;
+		best.label = nc.source_label(i);
+		best.x = source.x; best.y = source.y; best.z = source.z;
+		best.dist = dist;
+	}
+	return best;
+}

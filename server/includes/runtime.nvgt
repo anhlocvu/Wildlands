@@ -1,0 +1,563 @@
+// Shared world, protocol handlers and simulation for ENet and in-process games.
+#include "admin_dev.nvgt"
+#include "continuity.nvgt"
+#include "offline_chat.nvgt"
+#include "field_actions.nvgt"
+
+bool load_all_server_maps(ServerCtx@ ctx, string&out err) {
+	err = "";
+	ctx.maps.resize(0);
+	string primary_slug = slugify_map_id(ctx.active_map_path);
+	int sl = ctx.active_map_path.rfind("/");
+	int bs = ctx.active_map_path.rfind("\\");
+	int cut = sl > bs ? sl : bs;
+	string pname = cut >= 0 ? ctx.active_map_path.substr(uint(cut + 1)) : ctx.active_map_path;
+	if (pname.ends_with(".map")) pname = pname.substr(0, pname.length() - 4);
+	if (pname.length() > 0) primary_slug = slugify_map_id(pname);
+	ctx.default_map_slug = primary_slug;
+
+	// Load primary map first.
+	MapInstance prim;
+	prim.file_path = ctx.active_map_path;
+	if (!prim.map.load_from_file(ctx.active_map_path, err)) return false;
+	prim.slug = prim.map.slug;
+	ctx.default_map_slug = prim.slug;
+	ctx.maps.insert_last(prim);
+
+	// Discover additional *.map files in maps_dir.
+	string[]@ found = find_files(ctx.maps_dir + "/*.map");
+	if (@found != null) {
+		for (uint i = 0; i < found.length(); i++) {
+			string fname = found[i];
+			if (!fname.ends_with(".map")) continue;
+			string full_p = ctx.maps_dir + "/" + fname;
+			string fslug = slugify_map_id(fname.substr(0, fname.length() - 4));
+			if (@ctx.find_map(fslug) != null) continue;
+			MapInstance mi;
+			mi.file_path = full_p;
+			string merr;
+			if (!mi.map.load_from_file(full_p, merr)) {
+				err = "Failed loading map '" + full_p + "': " + merr;
+				return false;
+			}
+			mi.slug = mi.map.slug;
+			ctx.maps.insert_last(mi);
+		}
+	}
+
+	// Verify chunk bounds for all loaded maps before binding socket.
+	for (uint i = 0; i < ctx.maps.length(); i++) {
+		string esc = wire_escape(ctx.maps[i].map.serialize());
+		if (pkt_3("MAP_CHK", "0", esc.substr(0, esc.length() < uint(MAP_CHUNK_BYTES) ? esc.length() : uint(MAP_CHUNK_BYTES))).length() > uint(MAX_UDP_PAYLOAD)) {
+			err = "Map chunk payload exceeds MAX_UDP_PAYLOAD on " + ctx.maps[i].slug;
+			return false;
+		}
+	}
+	return true;
+}
+
+void complete_login(ServerCtx@ ctx, PlayerSession@ ps, AccountRecord@ acc, const string&in issued_token, uint64 now_ms) {
+	int eff_rank = ctx.accounts.effective_rank(acc);
+	if (ctx.maintenance_mode && eff_rank < RANK_MOD) {
+		ctx.send_control(ps, pkt_3("REFUSE", "maintenance", wire_escape("Server is currently under maintenance. Staff access only.")));
+		ctx.flush();
+		ctx.disconnect_peer(ps.peer_id);
+		return;
+	}
+
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ old = ctx.sessions[i];
+		if (@old != @ps && old.authed && old.name.lower() == acc.name_lower) {
+			world_end_duel(ctx, old, "Duel over. " + old.name + " reconnected.");
+			ctx_sync_session_account(ctx, old, int64(TIME_STAMP), now_ms);
+			if (old.peer_id != 0) {
+				ctx.send_control(old, pkt_3("REFUSE", "duplicate_login", wire_escape("You signed in from another location.")));
+				ctx.flush();
+				ctx.disconnect_peer(old.peer_id);
+			}
+			ctx.sessions.remove_at(i);
+			break;
+		}
+	}
+
+	ps.authed = true;
+	ps.is_guest = false;
+	@ps.account = @acc;
+	ps.name = acc.name;
+	ps.rank = eff_rank;
+
+	MapInstance@ mi = ctx.find_map(acc.current_map);
+	if (@mi == null || is_pk_map(mi.slug)) {
+		@mi = ctx.default_map();
+		if (mi.map.spawns.length() > 0) {
+			acc.last_x = mi.map.spawns[0].x;
+			acc.last_y = mi.map.spawns[0].y;
+			acc.last_z = mi.map.spawns[0].z;
+		}
+	}
+	ps.current_map = mi.slug;
+	ps.builder_edit_map = mi.slug;
+
+	ps.x = double(round_coord(clampd(acc.last_x, 2.0, double(mi.map.width - 2))));
+	ps.y = double(round_coord(clampd(acc.last_y, 2.0, double(mi.map.height - 2))));
+	double sz; string ss; bool dw, ur;
+	if (mi.map.find_support_at(ps.x, ps.y, acc.last_z + 1.0, sz, ss, dw, ur)) {
+		ps.z = sz;
+	} else if (mi.map.spawns.length() > 0) {
+		ps.x = double(round_coord(mi.map.spawns[0].x));
+		ps.y = double(round_coord(mi.map.spawns[0].y));
+		ps.z = mi.map.spawns[0].z;
+	} else {
+		ps.z = 0.0;
+	}
+	ps.step_rem_x = 0.0;
+	ps.step_rem_y = 0.0;
+	ps.was_moving = false;
+	ps.fall_start_z = ps.z;
+	ps.join_ms = now_ms;
+	ps.last_playtime_ms = now_ms;
+	ps.restore_inv_from_account();
+	if (!acc.has_saved_inv) {
+		ps.sync_inv_to_account();
+	}
+
+	acc.current_map = ps.current_map;
+	acc.last_seen_epoch = int64(TIME_STAMP);
+	acc.last_ip = ps.ip;
+	ctx.accounts.dirty = true;
+
+	ctx.send_control(ps, pkt_4("AUTH_OK", ps.name, "" + ps.rank, issued_token.length() > 0 ? issued_token : "-"));
+	ctx.send_control(ps, pkt_2("BLOCKS", join_csv_lower(acc.blocked)));
+	ctx.send_news(ps);
+	ctx.send_map_sync(ps);
+	ctx.send_inv(ps);
+	expedition_sync(ctx, ps);
+	ctx.flush();
+
+	ctx.logger.log("AUTH", "Signed in " + ps.name + " (" + rank_label(ps.rank) + ") on " + mi.slug + " from " + ps.ip);
+	ctx.broadcast_sfx_3d(mi.slug, "world", "multi/player_join.ogg", ps.x, ps.y, ps.z, 0.75, 45.0);
+	ctx.broadcast_speech(MBUF_SOCIAL, false, ps.name + " joined the wilderness.");
+	social_notify_friends_presence(ctx, ps, true);
+}
+
+void handle_control_packet(ServerCtx@ ctx, PlayerSession@ ps, string[]@ p, uint64 now_ms, int64 now_sec) {
+	string op = pkt_op(p);
+	if (op == "HELLO") {
+		uint ver = uint(safe_int(field(p, 1, "0"), 0, 999999, 0));
+		ps.client_is_source = safe_int(field(p, 3, "0"), 0, 1, 0) == 1;
+		if (ver != PROTO_VERSION) {
+			string side = ver < PROTO_VERSION ? "Your client is out of date." : "The server is running an older protocol version.";
+			ctx.logger.log("REFUSE", "Protocol mismatch from " + ps.ip + " (client=" + ver + " server=" + PROTO_VERSION + ")");
+			ctx.send_control(ps, pkt_3("REFUSE", "ver_mismatch", wire_escape(side + " Update required.")));
+			ctx.flush();
+			ctx.disconnect_peer(ps.peer_id);
+			return;
+		}
+		ps.handshake_ok = true;
+		ctx.send_control(ps, pkt_build("WELCOME", {"" + PROTO_VERSION, wire_escape(ctx.server_name), wire_escape(ctx.motd), ctx.allow_guests ? "1" : "0", "expeditions", "field"}));
+		return;
+	}
+	if (!ps.handshake_ok) {
+		ctx.send_control(ps, pkt_3("REFUSE", "no_hello", wire_escape("Protocol handshake missing.")));
+		return;
+	}
+	if (op == "PING") {
+		ctx.send_control(ps, pkt_2("PONG", field(p, 1, "0")));
+		return;
+	}
+	if (op == "NEWS") {
+		ctx.send_news(ps);
+		return;
+	}
+	if (op == "REG") {
+		if (ctx.maintenance_mode) {
+			ctx.send_control(ps, pkt_2("AUTH_ERR", wire_escape("Server is in maintenance mode. Registrations are paused.")));
+			return;
+		}
+		if (ctx.accounts.is_rate_limited(ps.ip, now_ms, ctx.test_mode)) {
+			ctx.send_control(ps, pkt_2("AUTH_ERR", wire_escape("Too many attempts. Please wait a minute.")));
+			return;
+		}
+		string uname = field(p, 1, "");
+		string pw = wire_unescape(field(p, 2, ""));
+		MapInstance@ defm = ctx.default_map();
+		MapSpawn@ sp = defm.map.spawns[0];
+		AccountRecord@ created = null;
+		string err, tok;
+		if (!ctx.accounts.register_account(uname, pw, sp.x, sp.y, sp.z, created, err, tok, defm.slug, ps.ip)) {
+			ctx.accounts.record_auth_fail(ps.ip, now_ms);
+			ctx.logger.log("AUTH_FAIL", "REG refused for " + uname + " from " + ps.ip + ": " + err);
+			ctx.send_control(ps, pkt_2("AUTH_ERR", wire_escape(err)));
+			return;
+		}
+		ctx.accounts.clear_auth_fail(ps.ip);
+		string serr;
+		ctx.accounts.save(serr);
+		ctx.logger.log("AUTH_REG", "Registered new account " + created.name + " from " + ps.ip);
+		complete_login(ctx, ps, created, tok, now_ms);
+		return;
+	}
+	if (op == "LOGIN") {
+		if (ctx.accounts.is_rate_limited(ps.ip, now_ms, ctx.test_mode)) {
+			ctx.send_control(ps, pkt_2("AUTH_ERR", wire_escape("Too many attempts. Please wait a minute.")));
+			return;
+		}
+		string uname = field(p, 1, "");
+		string pw = wire_unescape(field(p, 2, ""));
+		AccountRecord@ acc = null;
+		string err, tok;
+		if (!ctx.accounts.authenticate_password(uname, pw, now_sec, acc, err, tok)) {
+			ctx.accounts.record_auth_fail(ps.ip, now_ms);
+			ctx.logger.log("AUTH_FAIL", "LOGIN refused for " + uname + " from " + ps.ip + ": " + err);
+			ctx.send_control(ps, pkt_2("AUTH_ERR", wire_escape(err)));
+			return;
+		}
+		ctx.accounts.clear_auth_fail(ps.ip);
+		complete_login(ctx, ps, acc, tok, now_ms);
+		return;
+	}
+	if (op == "TOKEN") {
+		string uname = field(p, 1, "");
+		string tok = field(p, 2, "");
+		AccountRecord@ acc = null;
+		string err;
+		if (!ctx.accounts.authenticate_token(uname, tok, now_sec, acc, err)) {
+			ctx.logger.log("AUTH_FAIL", "TOKEN refused for " + uname + " from " + ps.ip);
+			ctx.send_control(ps, pkt_2("AUTH_ERR", wire_escape(err)));
+			return;
+		}
+		if (ctx.maintenance_mode && ctx.accounts.effective_rank(acc) < RANK_MOD) {
+			ctx.send_control(ps, pkt_2("AUTH_ERR", wire_escape("Server is in maintenance mode. Staff only.")));
+			return;
+		}
+		for (uint i = 0; i < ctx.sessions.length(); i++) {
+			PlayerSession@ g = ctx.sessions[i];
+			if (@g != @ps && g.peer_id == 0 && g.authed && g.name.lower() == acc.name_lower && now_ms < g.grace_until_ms) {
+				g.peer_id = ps.peer_id;
+				g.ip = ps.ip;
+				g.disconnected_at_ms = 0;
+				g.grace_until_ms = 0;
+				acc.last_seen_epoch = now_sec;
+				for (uint k = 0; k < ctx.sessions.length(); k++) {
+					if (@ctx.sessions[k] == @ps) { ctx.sessions.remove_at(k); break; }
+				}
+				ctx.send_control(g, pkt_4("AUTH_OK", g.name, "" + g.rank, "-"));
+				ctx.send_news(g);
+				ctx.send_map_sync(g);
+				ctx.send_inv(g);
+				expedition_sync(ctx, g);
+				ctx.send_speech(g, MBUF_SYSTEM, true, "Reconnected to your active session.");
+				ctx.logger.log("AUTH", "Restored grace session for " + g.name);
+				return;
+			}
+		}
+		complete_login(ctx, ps, acc, "", now_ms);
+		return;
+	}
+	if (op == "GUEST") {
+		if (!ctx.allow_guests || ctx.maintenance_mode) {
+			ctx.send_control(ps, pkt_2("AUTH_ERR", wire_escape("Guest mode is disabled on this server. Please register an account.")));
+			return;
+		}
+		string desired = sanitize_name(field(p, 1, "Guest"));
+		if (desired.length() < 2) desired = "Guest";
+		ps.authed = true;
+		ps.is_guest = true;
+		ps.name = "Guest_" + ctx.guest_seq++;
+		ps.rank = RANK_PLAYER;
+		MapInstance@ defm = ctx.default_map();
+		ps.current_map = defm.slug;
+		ps.builder_edit_map = defm.slug;
+		MapSpawn@ sp = defm.map.spawns[0];
+		ps.x = double(round_coord(sp.x)); ps.y = double(round_coord(sp.y)); ps.z = sp.z;
+		ps.step_rem_x = 0.0; ps.step_rem_y = 0.0; ps.was_moving = false;
+		ps.fall_start_z = ps.z;
+		ps.join_ms = now_ms;
+		ps.init_starter_inv();
+		ctx.send_control(ps, pkt_4("AUTH_OK", ps.name, "0", "-"));
+		ctx.send_news(ps);
+		ctx.send_map_sync(ps);
+		ctx.send_inv(ps);
+		ctx.send_speech(ps, MBUF_SYSTEM, false, "Signed in as guest " + ps.name + ". Guest stats do not persist.");
+		ctx.logger.log("AUTH", "Guest login " + ps.name + " from " + ps.ip);
+		return;
+	}
+
+	if (!ps.authed) return;
+
+	if (op == "LOGOUT") {
+		if (@ps.account != null) {
+			ps.account.token_hash = "";
+			ctx_sync_session_account(ctx, ps, now_sec, now_ms);
+		}
+		ps.authed = false;
+		ctx.send_speech(ps, MBUF_SYSTEM, true, "Signed out.");
+		return;
+	}
+	if (op == "WHO") { social_send_who(ctx, ps); return; }
+	if (op == "WHO_NEAR") { social_send_who_near(ctx, ps); return; }
+	if (op == "UPTIME") {
+		uint64 up_sec = now_ms > ctx.started_ms ? (now_ms - ctx.started_ms) / 1000 : 0;
+		ctx.send_control(ps, pkt_2("UPTIME_RES", "" + up_sec));
+		return;
+	}
+	if (op == "MOTD_REQ") {
+		ctx.send_control(ps, pkt_2("MOTD_RES", wire_escape(ctx.motd)));
+		return;
+	}
+	if (op == "PK") { arena_packet(ctx, ps, p, now_ms); return; }
+	if (op == "EXP") { expedition_packet(ctx, ps, p, now_ms); return; }
+	if (op == "SOCIAL") { social_handle_packet(ctx, ps, p, now_ms); return; }
+	if (op == "REPORT") { social_handle_report(ctx, ps, p, now_sec); return; }
+	if (op == "CHEST" && @ps.arena == null) { builder_handle_chest_op(ctx, ps, p); return; }
+	if (op == "BUILDMAP") { builder_handle_map_cmd(ctx, ps, p); return; }
+	if (op == "MAPS") { admin_handle_maps_nav(ctx, ps, p); return; }
+	if (op == "DEV") { admin_handle_dev(ctx, ps, p); return; }
+	if (op == "MOD") { admin_handle_mod(ctx, ps, p, now_sec); return; }
+	if (op == "STAFF") { admin_handle_staff(ctx, ps, p, now_ms, now_sec); return; }
+	if (op == "ACT") {
+		string act = field(p, 1, "");
+		string arg1 = field(p, 2, "");
+		if (@ps.arena != null) {
+			if (act == "hand") arena_equip(ctx, ps, arg1);
+			else if (act == "attack" || act == "use_hand") combat_handle_attack(ctx, ps, now_ms);
+			else if (act == "interact") arena_status(ctx, ps, now_ms);
+			else ctx.send_speech(ps, MBUF_GAME, false, "Your backpack is stored for this round.", "{expeditions} for arena controls.");
+			return;
+		}
+		if (act == "gear") { handle_gear(ctx, ps, field(p, 2, ""), field(p, 3, ""), now_ms); return; }
+		if (act == "rest") { toggle_rest(ctx, ps, now_ms); return; }
+		if (act == "gesture") { field_gesture(ctx, ps, arg1, now_ms, now_sec); return; }
+		if (act == "inspect") { field_interact(ctx, ps, arg1, field(p, 3, ""), now_ms); return; }
+		if (act == "attack" || act == "climb" || act == "gather" || act == "interact") end_rest(ctx, ps);
+		if (act == "gather") world_handle_gather(ctx, ps, now_ms);
+		else if (act == "attack") combat_handle_attack(ctx, ps, now_ms);
+		else if (act == "assign_hand") {
+			int slot_idx = safe_int(field(p, 3, "-1"), -1, MAX_INV_SLOTS - 1, -1);
+			world_handle_assign_hand(ctx, ps, arg1, slot_idx);
+		}
+		else if (act == "hand") {
+			int h = safe_int(arg1, 0, 2, 0);
+			world_handle_select_hand(ctx, ps, h);
+		}
+		else if (act == "use_hand") {
+			ItemStack@ eq = ps.active_item();
+			ItemDef@ udef = @eq != null ? find_item(eq.id) : null;
+			if (@udef != null && (eq.id == "stone_pickaxe" || eq.id == "iron_axe" || eq.id == "stone_axe")) {
+				harvest_with_tool(ctx, ps, eq.id, now_ms);
+			} else if (@udef != null && udef.category == "kit") {
+				builder_place_structure(ctx, ps, udef.build_type.length() > 0 ? udef.build_type : udef.id);
+			} else {
+				world_handle_use_item(ctx, ps, now_ms);
+			}
+		}
+		else if (act == "climb") {
+			int dir = (arg1 == "down" || arg1 == "-1") ? -1 : 1;
+			world_handle_climb(ctx, ps, dir, now_ms, 80);
+		}
+		else if (act == "craft" || act == "combine") {
+			string raw = field(p, 3, "1");
+			int times = safe_int(raw, 0, 21, 0);
+			if (times < 1 || times > 20 || raw != "" + times) {
+				ctx.send_speech(ps, MBUF_GAME, true, "Choose between 1 and 20 batches.");
+				return;
+			}
+			world_handle_craft(ctx, ps, arg1, times, act == "combine");
+		}
+		else if (act == "build") builder_place_structure(ctx, ps, arg1);
+		else if (act == "interact") {
+			MapInstance@ mi = ctx.player_map(ps);
+			WorldStructure@ near = builder_find_near(ctx, mi, ps.x, ps.y, ps.z, 2.7);
+			if (@near != null) builder_interact(ctx, ps);
+			else world_handle_gather(ctx, ps, now_ms);
+		}
+		else if (act == "lock") builder_toggle_lock(ctx, ps);
+		else if (act == "repair") builder_repair(ctx, ps);
+		else if (act == "demolish") builder_demolish(ctx, ps);
+	}
+}
+
+string build_ent_token(const string&in id_str, const string&in kind, const string&in name, double x, double y, double z, int fac, uint st) {
+	return id_str + "," + kind + "," + wire_escape(name) + "," + fmt2(x) + "," + fmt2(y) + "," + fmt2(z) + "," + fac + "," + st;
+}
+
+void send_scoped_snapshots(ServerCtx@ ctx, uint64 now_ms) {
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ ps = ctx.sessions[i];
+		if (!ps.authed || ps.peer_id == 0 || @ps.survivor != null) continue;
+		MapInstance@ mi = ctx.player_map(ps);
+		if (@mi == null) continue;
+
+		string zname = mi.map.zone_name_at(ps.x, ps.y, ps.z);
+		string header = "SNAP|" + ctx.tick_count + "|" + fmt2(ps.x) + "|" + fmt2(ps.y) + "|" + fmt2(ps.z) + "|"
+			+ ps.facing + "|" + ps.hp + "|" + ps.hunger + "|" + ps.thirst + "|" + ps.stamina + "|" + ps.warmth + "|"
+			+ (ctx.is_map_night(mi) ? "1" : "0") + "|" + (ctx.is_map_raining(mi) ? "1" : "0") + "|" + wire_escape(zname) + "|"
+			+ (ps.is_fractured(now_ms) ? "1" : "0") + "|";
+
+		string ents = "";
+		for (uint j = 0; j < ctx.sessions.length(); j++) {
+			PlayerSession@ other = ctx.sessions[j];
+			if (@other == @ps || !other.authed || other.peer_id == 0 || other.current_map != mi.slug) continue;
+			if (get_3d_distance(ps.x, ps.y, ps.z, other.x, other.y, other.z) > EARSHOT_RADIUS) continue;
+			string tok = build_ent_token("p" + other.peer_id, "player", other.name, other.x, other.y, other.z, other.facing, other.blocking ? 1 : 0);
+			if (header.length() + ents.length() + tok.length() + 2 <= uint(MAX_UDP_PAYLOAD)) {
+				if (ents.length() > 0) ents += ";";
+				ents += tok;
+			}
+		}
+		for (uint m = 0; m < mi.mobs.length(); m++) {
+			WildlifeMob@ mob = mi.mobs[m];
+			if (get_3d_distance(ps.x, ps.y, ps.z, mob.x, mob.y, mob.z) > EARSHOT_RADIUS) continue;
+			string tok = build_ent_token("m" + mob.id, mob.kind, mob.name, mob.x, mob.y, mob.z, mob.facing, mob.ai_state);
+			if (header.length() + ents.length() + tok.length() + 2 <= uint(MAX_UDP_PAYLOAD)) {
+				if (ents.length() > 0) ents += ";";
+				ents += tok;
+			}
+		}
+		for (uint d = 0; d < mi.drops.length(); d++) {
+			LootDrop@ ld = mi.drops[d];
+			if (get_3d_distance(ps.x, ps.y, ps.z, ld.x, ld.y, ld.z) > EARSHOT_RADIUS) continue;
+			ItemDef@ idf = find_item(ld.item_id);
+			string tok = build_ent_token("d" + ld.id, "drop", (@idf != null ? idf.name : ld.item_id), ld.x, ld.y, ld.z, 0, uint(ld.qty));
+			if (header.length() + ents.length() + tok.length() + 2 <= uint(MAX_UDP_PAYLOAD)) {
+				if (ents.length() > 0) ents += ";";
+				ents += tok;
+			}
+		}
+		if (ents.length() == 0) ents = "-";
+		ctx.send_ch(ps.peer_id, CH_SNAPSHOT, header + ents, false);
+	}
+}
+
+bool load_server_world(ServerCtx@ ctx, string&out err) {
+	ctx.accounts.db_path = ctx.data_dir + "/accounts.dat";
+	ctx.accounts.devs_path = ctx.data_dir + "/devs.txt";
+	ctx.report_store.db_path = ctx.data_dir + "/reports.dat";
+	ctx.objects_db_path = ctx.data_dir + "/world_objects.dat";
+
+	// 1. Fatal multi-map load and validation before opening port
+	err = "";
+	if (!load_all_server_maps(ctx, err)) {
+		err = "Map error: " + err;
+		return false;
+	}
+	world_init_all_nodes(ctx);
+	ctx.logger.log("INFO", "Loaded " + ctx.maps.length() + " map(s); primary '" + ctx.default_map_slug + "'.");
+
+	// 2. Fatal account store, reports, and world objects load
+	if (!ctx.accounts.load(err)) {
+		err = "Account Store error: " + err;
+		return false;
+	}
+	if (!ctx.report_store.load(err)) {
+		ctx.logger.log("WARN", "Reports load issue: " + err);
+	}
+	if (!world_load_objects(ctx, err)) {
+		err = "World Objects error: " + err;
+		return false;
+	}
+	if (!ctx.offline) ctx.load_soft_data();
+
+	// 3. Synchronize per-map animal spawn zones & bots
+	for (uint mi_i = 0; mi_i < ctx.maps.length(); mi_i++) {
+		wildlife_sync_map_spawns(ctx, ctx.maps[mi_i]);
+	}
+	if (ctx.target_bots > 0) wildlife_set_bot_count(ctx, ctx.target_bots);
+	return true;
+}
+
+void receive_player_packet(ServerCtx@ ctx, PlayerSession@ ps, uint channel, const string&in message, uint64 tick_start, int64 now_sec) {
+	string[]@ p = pkt_parse(message);
+	if (channel == CH_INPUT && pkt_op(p) == "INPUT") {
+		uint m_idx = (p.length() >= 4) ? 2 : 1;
+		ps.input_mask = uint(safe_int(field(p, m_idx, "0"), 0, 1023, 0));
+		// A quick tap and release can arrive together before the next 30 Hz step.
+		if ((ps.input_mask & IN_JUMP) != 0 && ps.on_ground) ps.jump_pending = true;
+		ps.facing = wrap_deg(safe_int(field(p, m_idx + 1, "0"), 0, 359, ps.facing));
+		if ((ps.input_mask & (IN_FWD | IN_BACK | IN_LEFT | IN_RIGHT | IN_BLOCK | IN_JUMP | IN_CLIMB_UP | IN_CLIMB_DOWN)) != 0)
+			end_rest(ctx, ps);
+		if ((ps.input_mask & IN_BLOCK) != 0) {
+			ps.blocking = true;
+			ps.block_until_ms = tick_start + 350;
+		}
+	} else if (channel == CH_CHAT && pkt_op(p) == "CHAT") {
+		chat_handle_packet(ctx, ps, p, tick_start, now_sec);
+	} else if (channel == CH_CONTROL) {
+		handle_control_packet(ctx, ps, p, tick_start, now_sec);
+	}
+}
+
+void step_server_world(ServerCtx@ ctx, uint64 tick_start, int64 now_sec) {
+	// Step simulation
+	double dt = 1.0 / double(TICK_HZ);
+	ctx.world_ms = tick_start;
+	arena_tick(ctx, tick_start);
+	PlayerSession@ human = ctx.offline ? ctx.find_session_by_peer(ctx.local_peer) : null;
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ actor = ctx.sessions[i];
+		if (actor.duel_until_ms != 0 && tick_start >= actor.duel_until_ms) {
+			world_end_duel(ctx, actor, "Duel time expired.");
+			ctx.send_speech(actor, MBUF_GAME, false, "Duel time expired.");
+		}
+		if (@actor.survivor != null && @human != null) {
+			survivor_tick(ctx, actor, human, tick_start);
+			if (actor.current_map != human.current_map) continue;
+		}
+		world_step_player_move(ctx, ctx.sessions[i], dt, tick_start);
+		if (ctx.sessions[i].authed && ctx.sessions[i].peer_id != 0) fish_tick(ctx, ctx.sessions[i], tick_start);
+	}
+	combat_step_arrows(ctx, dt, tick_start);
+	wildlife_step_all(ctx, dt, tick_start);
+	world_step_vitals_and_env(ctx, tick_start);
+	if (ctx.offline) conversation_tick(ctx, human, tick_start);
+
+	// Broadcast 15 Hz map- & earshot-scoped snapshots
+	ctx.tick_count++;
+	if (ctx.tick_count % uint64(SNAPSHOT_EVERY_TICKS) == 0) {
+		send_scoped_snapshots(ctx, tick_start);
+	}
+
+	// Periodic save
+	if (tick_start >= ctx.next_autosave_ms) {
+		ctx.next_autosave_ms = tick_start + (ctx.test_mode ? 500 : 10000);
+		for (uint i = 0; i < ctx.sessions.length(); i++) {
+			PlayerSession@ ps = ctx.sessions[i];
+			if (ps.authed && @ps.account != null) {
+				ctx_sync_session_account(ctx, ps, now_sec, tick_start);
+			}
+		}
+		string serr, failure;
+		if (ctx.accounts.dirty && !ctx.accounts.save(serr)) failure = serr;
+		if (ctx.objects_dirty && !world_save_objects(ctx, serr)) failure = serr;
+		if (ctx.report_store.dirty && !ctx.report_store.save(serr)) failure = serr;
+		if (failure != "" && !ctx.autosave_failed) {
+			ctx.logger.log("ERROR", "Autosave failed. " + failure);
+			if (@human != null) ctx.send_speech(human, MBUF_SYSTEM, true, "Autosave failed. " + failure + " Press Control S to retry.");
+		} else if (failure == "" && ctx.autosave_failed && @human != null) {
+			ctx.send_speech(human, MBUF_SYSTEM, false, "Autosave working again. Progress saved.");
+		}
+		ctx.autosave_failed = failure != "";
+	}
+}
+
+void ctx_save_playtime(PlayerSession@ ps, uint64 now_ms) {
+	if (@ps == null || @ps.account == null || ps.last_playtime_ms == 0 || now_ms <= ps.last_playtime_ms) return;
+	uint64 sec = (now_ms - ps.last_playtime_ms) / 1000;
+	if (sec > 0) {
+		ps.account.playtime_sec += sec;
+		ps.last_playtime_ms += sec * 1000;
+	}
+}
+
+void ctx_sync_session_account(ServerCtx@ ctx, PlayerSession@ ps, int64 now_sec, uint64 now_ms = 0) {
+	if (@ctx == null || @ps == null || @ps.account == null || ps.is_guest) return;
+	ps.account.current_map = @ps.arena != null ? ps.arena.home : ps.current_map;
+	ps.account.last_x = @ps.arena != null ? ps.arena.x : ps.x;
+	ps.account.last_y = @ps.arena != null ? ps.arena.y : ps.y;
+	ps.account.last_z = @ps.arena != null ? ps.arena.z : ps.z;
+	ps.account.last_seen_epoch = now_sec;
+	if (now_ms > 0) ctx_save_playtime(ps, now_ms);
+	if (ctx.offline && @ps.account.local != null) save_offline_condition(ctx, ps, now_ms);
+	ps.sync_inv_to_account();
+	ctx.accounts.dirty = true;
+}

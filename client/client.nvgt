@@ -2,7 +2,6 @@
 // Compile: nvgt -c client/client.nvgt
 
 #include "includes/menus.nvgt"
-#include "includes/chat_input.nvgt"
 
 ClientProfile@ g_profile = null;
 NetClient@ g_net = null;
@@ -11,21 +10,24 @@ bool g_cli_headless = false;
 bool g_cli_test_mode = false;
 bool g_cli_autoconnect = false;
 bool g_cli_smoke_test = false;
+bool g_cli_verify_pack = false;
+bool g_cli_offline = false;
 string g_cli_host = "";
 uint16 g_cli_port = DEFAULT_PORT;
 
 void parse_client_cli() {
-	string raw = COMMAND_LINE;
-	string[]@ tok = split_keep_empty(raw.trim_whitespace(), " ");
-	for (uint i = 0; i < tok.length(); i++) {
+	// Keep quoted profile and data paths as one argument.
+	string[] tok = ARGS;
+	for (uint i = 1; i < tok.length(); i++) {
 		string a = tok[i].trim_whitespace();
 		if (a.length() == 0) continue;
-		if (i == 0 && (a.ends_with(".exe") || a.ends_with(".nvgt"))) continue;
 		if (a == "--") continue;
 		if (a == "--headless") { g_cli_headless = true; continue; }
 		if (a == "--test-mode") { g_cli_test_mode = true; continue; }
 		if (a == "--connect-now") { g_cli_autoconnect = true; continue; }
 		if (a == "--smoke-test") { g_cli_smoke_test = true; continue; }
+		if (a == "--verify-pack") { g_cli_verify_pack = true; continue; }
+		if (a == "--offline") { g_cli_offline = true; continue; }
 		if (a == "--profile-dir" && i + 1 < tok.length()) {
 			g_profile.dir_override = tok[++i];
 			continue;
@@ -54,9 +56,30 @@ void client_ui_pump() {
 	}
 }
 
-bool handle_auth_flow(const string&in host, uint16 port, bool force_account_dialog = false) {
+string choose_connection(string&inout host, uint16&inout port) {
+	if (host.length() > 0) return "connect";
+	menu choices;
+	init_std_menu(choices, "No public server is configured. Play offline or enter a server address from a host you trust.");
+	choices.add_item("Play Offline", "offline");
+	choices.add_item("Enter Server Address", "custom");
+	choices.add_item("Back", "back");
+	while (choices.monitor()) {
+		wait(5);
+		g_audio.tick_menu_audio();
+	}
+	if (choices.selected_item_id == "offline") return "offline";
+	if (choices.selected_item_id != "custom") return "back";
+
+	host = g_profile.custom_host;
+	port = g_profile.custom_port;
+	// Older profiles contain a loopback default even if the player never set a host.
+	if (!valid_game_host(host) || (host == LOCAL_SERVER_HOST && port == DEFAULT_PORT)) host = "";
+	return show_custom_server_form(host, port) ? "custom" : "back";
+}
+
+bool handle_auth_flow(const string&in host, uint16 port, bool force_account_dialog = false, bool remember_server = false) {
 	say("Connecting to " + host + " port " + port + "...", true);
-	if (!g_net.start_connect(host, port, g_profile, 5000)) {
+	if (!g_net.start_connect(host, port, g_profile, 5000, remember_server)) {
 		g_audio.play_ui_cue("error.ogg", 0.9f);
 		string msg = g_net.disconnect_reason.length() > 0 ? g_net.disconnect_reason : "Could not reach server.";
 		say(msg, true);
@@ -131,20 +154,29 @@ bool handle_auth_flow(const string&in host, uint16 port, bool force_account_dial
 
 void speak_context_help() {
 	if (g_net.map_builder_active) {
-		say("Map Builder cursor controls: Arrow keys step cursor, Page Up and Down adjust height, M marks corner 1, Shift+M marks corner 2, B or Enter opens cursor palette and Builder Hub, Ctrl+S saves map, F8 exits cursor mode, F11 or Shift+F1 repeats help.", true);
+		say(g_profile.key_hint("Map builder. Arrow keys move the cursor. Page Up and Page Down adjust height. M marks corner one and Shift M marks corner two. {build} or Enter opens the palette. Control S saves the map. {map_builder} leaves cursor mode. {help} or Shift F1 repeats help."), true);
 	} else {
-		say("World controls: W A S D walk, Left and Right snap turn, Shift Left or Right smooth turn, Shift Space jump, Page Up and Down climb stairs, E or Enter interact or use portal, F attack, G guard, 1 left hand select or stow, 2 right hand select or stow, Space use or equip active hand item, I inventory, C crafting, B building, H vitals, X coordinates, K compass, Ctrl Equals or Minus tracker category, Equals or Minus browse targets within 30 steps, Backspace track, Shift Backspace stop tracking, O tracked direction and steps, V sonar, slash chat, comma period buffers, F1 who is online, F2 server uptime, F3 ping, F4 message of the day, F5 social menu, F6 toggle beacons, P nearby players, F8 builder hub, F9 staff panel, F11 help, F12 copy last spoken, Escape pause.", true);
+		g_net.send_input(0, g_net.my_facing);
+		if (@g_net.offline != null) g_net.offline.elapsed.pause();
+		run_field_help(g_net, g_profile);
+		if (@g_net.offline != null) g_net.offline.elapsed.resume();
 	}
 }
 
 void run_world_session() {
 	g_audio.set_menu_music(false);
 	g_tracker.reset();
+	if (@g_net.offline != null && g_net.offline.first_visit) {
+		string tip = g_profile.key_hint("Welcome to Wildlands. {ooc} opens bot chat. {expeditions} for travel, trade and PK. {help} for keyboard help.");
+		add_buffer(BUF_SYSTEM, tip);
+		say(tip, false);
+	}
 	timer ping_hud_timer;
 	timer local_step_timer;
-	timer smooth_turn_timer;
 	timer input_send_timer;
 	timer frame_timer;
+	timer attack_repeat;
+	bool held_attack = false;
 	uint last_sent_mask = 999;
 	int last_sent_facing = -1;
 	bool was_moving = false;
@@ -157,6 +189,8 @@ void run_world_session() {
 
 		g_net.pump();
 		if (g_net.state != CONN_READY) break;
+		if (g_tracker.keep_facing && manual_turn_held(g_profile, key_down(KEY_LSHIFT) || key_down(KEY_RSHIFT)))
+			g_tracker.keep_facing = false;
 		g_tracker.tick(g_net);
 
 		if (g_net.chest_open_pending) {
@@ -175,6 +209,12 @@ void run_world_session() {
 		bool alt = key_down(KEY_LALT) || key_down(KEY_RALT);
 
 		// Global hotkeys
+		if (!g_net.map_builder_active && !alt && shift && g_profile.key_pressed_bind("help")) {
+			g_net.send_input(0, g_net.my_facing);
+			last_sent_mask = 0;
+			run_key_practice(g_profile, g_net);
+			continue;
+		}
 		if ((shift && key_pressed(KEY_F1)) || (!alt && g_profile.key_pressed_bind("help"))) {
 			speak_context_help();
 			continue;
@@ -183,9 +223,11 @@ void run_world_session() {
 			if (g_net.map_builder_active) {
 				run_map_builder_palette(g_net);
 			} else {
+				g_net.send_input(0, g_net.my_facing);
+				last_sent_mask = 0;
 				string p_act = run_pause_menu(g_net, g_profile);
 				if (p_act != "resume") {
-					g_net.disconnect_clean();
+					g_net.disconnect_clean(p_act == "saved" || p_act == "discard");
 					break;
 				}
 			}
@@ -249,9 +291,53 @@ void run_world_session() {
 			if (shift) buffer_last_line();
 			else buffer_next_line();
 		}
-		if (ctrl && key_pressed(KEY_M)) buffer_toggle_mute();
-		if (ctrl && key_pressed(KEY_C)) buffer_copy_focused();
-		if (ctrl && key_pressed(KEY_DELETE)) g_net.send_control("ACT|demolish");
+		if (ctrl && !g_net.map_builder_active && @g_net.offline != null && key_pressed(KEY_S)) {
+			g_net.send_input(0, g_net.my_facing);
+			last_sent_mask = 0;
+			g_net.save_offline();
+			continue;
+		}
+		if (ctrl && !g_net.map_builder_active && g_profile.key_pressed_bind("ooc")) {
+			g_net.send_input(0, g_net.my_facing);
+			run_modal_chat_input(g_net, "/");
+			continue;
+		}
+		if (ctrl && key_pressed(KEY_M)) { buffer_toggle_mute(); continue; }
+		if (ctrl && key_pressed(KEY_C)) { buffer_copy_focused(); continue; }
+		if (ctrl && !g_net.map_builder_active && key_pressed(KEY_DELETE)) { g_net.send_control("ACT|demolish"); continue; }
+
+		if (!g_net.map_builder_active && !ctrl && !alt) {
+			if (g_profile.key_pressed_bind("ooc")) {
+				if (shift) { buffer_at = BUF_OOC; buffer_last_line(); }
+				else { g_net.send_input(0, g_net.my_facing); run_modal_chat_input(g_net, "", true); }
+				continue;
+			}
+			if (g_profile.key_pressed_bind("expeditions")) {
+				g_net.send_input(0, g_net.my_facing);
+				run_expeditions(g_net, g_profile);
+				continue;
+			}
+			if (g_profile.key_pressed_bind("landmarks")) {
+				g_net.send_input(0, g_net.my_facing);
+				run_landmarks(g_net);
+				continue;
+			}
+			if (g_profile.key_pressed_bind("journal")) {
+				g_net.send_input(0, g_net.my_facing);
+				run_journal_menu(g_net);
+				continue;
+			}
+			if (g_profile.key_pressed_bind("target")) g_tracker.nearest(g_net, shift ? TRK_CAT_ANIMALS : TRK_CAT_PLAYERS);
+			if (g_profile.key_pressed_bind("face")) {
+				if (shift && @g_net.offline != null && is_pk_map(g_net.current_map_slug)) g_tracker.toggle_facing(g_net);
+				else g_tracker.face(g_net);
+			}
+			if (g_profile.key_pressed_bind("score")) {
+				if (is_pk_map(g_net.current_map_slug)) g_net.send_control("PK|status");
+				else if (g_net.expeditions && !g_net.is_guest) say(journal_summary(g_net), true);
+				else speak_vitals_hud(g_net);
+			}
+		}
 
 		// Modal Chat trigger
 		if (g_profile.key_pressed_bind("chat")) {
@@ -261,7 +347,7 @@ void run_world_session() {
 		}
 
 		// Status, STW Tracker & Online Keys
-		if (g_profile.key_pressed_bind("vitals")) speak_vitals_hud(g_net);
+		if (!ctrl && !alt && !g_net.map_builder_active) check_status_keys(g_net, g_profile, shift);
 		if (g_profile.key_pressed_bind("coords")) speak_coords_hud(g_net);
 		if (g_profile.key_pressed_bind("compass")) speak_compass_hud(g_net);
 		if (g_profile.key_pressed_bind("trk_next")) {
@@ -282,7 +368,14 @@ void run_world_session() {
 		if (!alt && g_profile.key_pressed_bind("uptime")) g_net.request_uptime(true);
 		if (!alt && g_profile.key_pressed_bind("ping")) g_net.request_ping(true);
 		if (!alt && g_profile.key_pressed_bind("motd")) g_net.request_motd(true);
-		if (!alt && g_profile.key_pressed_bind("who_near")) g_net.request_who_near(true);
+		if (!alt && g_profile.key_pressed_bind("who_near")) {
+			if (shift && !ctrl && !g_net.map_builder_active && g_net.field_actions && !is_pk_map(g_net.current_map_slug)) {
+				g_net.send_input(0, g_net.my_facing);
+				run_gestures(g_net);
+				continue;
+			}
+			g_net.request_who_near(true);
+		}
 		if (!alt && g_profile.key_pressed_bind("toggle_beacons")) {
 			g_profile.beacons_enabled = !g_profile.beacons_enabled;
 			g_profile.save_settings();
@@ -300,76 +393,77 @@ void run_world_session() {
 			}
 		}
 
-		// Left / Right hand quick select & stow (1 = Left Hand, 2 = Right Hand)
-		if (!g_net.map_builder_active && !ctrl && !alt && key_pressed(KEY_1)) g_net.send_control("ACT|hand|1");
-		if (!g_net.map_builder_active && !ctrl && !alt && key_pressed(KEY_2)) g_net.send_control("ACT|hand|2");
+		if (!g_net.map_builder_active && !ctrl && !alt) {
+			if (g_profile.key_pressed_bind("hand_left")) g_net.send_control("ACT|hand|1");
+			if (g_profile.key_pressed_bind("hand_right")) g_net.send_control("ACT|hand|2");
+			bool in_arena = is_pk_map(g_net.current_map_slug);
+			if (g_profile.key_pressed_bind("scan")) {
+				g_net.send_input(0, g_net.my_facing);
+				if (shift && !in_arena) run_terrain_cursor(g_net);
+				else run_nearby_menu(g_net);
+				continue;
+			}
+			if (g_profile.key_pressed_bind("spear")) {
+				if (in_arena) g_net.send_control("PK|equip|3");
+				else if (shift) { g_net.send_input(0, g_net.my_facing); run_hands_menu(g_net); continue; }
+				else describe_gear(hands_summary(g_net));
+			}
+			if (!in_arena && g_net.field_actions) {
+				if (shift && g_profile.key_pressed_bind("interact")) {
+					g_net.send_input(0, g_net.my_facing);
+					run_nearby_actions(g_net);
+					continue;
+				}
+				if (g_profile.key_pressed_bind("combine")) {
+					if (shift) send_gear(g_net, "swap");
+					else { g_net.send_input(0, g_net.my_facing); run_crafting_menu(g_net, false, true); }
+					continue;
+				}
+				if (g_profile.key_pressed_bind("rest")) {
+					g_net.send_input(0, g_net.my_facing);
+					last_sent_mask = 0;
+					g_net.send_control("ACT|rest");
+					continue;
+				}
+				for (uint slot = 0; slot < g_profile.belt.length(); slot++)
+					if (g_profile.key_pressed_bind("belt_" + slot)) use_belt(g_net, slot, shift);
+			}
+		}
 
 		// Menus & Single-tap Stair Climb (when not in builder cursor capture)
 		if (!g_net.map_builder_active) {
 			if (g_profile.key_pressed_bind("climb_up")) g_net.send_control("ACT|climb|up");
 			if (g_profile.key_pressed_bind("climb_down")) g_net.send_control("ACT|climb|down");
-			if (g_profile.key_pressed_bind("inventory")) { g_net.send_input(0, g_net.my_facing); run_inventory_menu(g_net); continue; }
-			if (g_profile.key_pressed_bind("craft")) { g_net.send_input(0, g_net.my_facing); run_crafting_menu(g_net); continue; }
+			if (g_profile.key_pressed_bind("inventory")) { g_net.send_input(0, g_net.my_facing); run_inventory_menu(g_net, shift); continue; }
+			if (g_profile.key_pressed_bind("craft")) { g_net.send_input(0, g_net.my_facing); run_crafting_menu(g_net, shift); continue; }
 			if (g_profile.key_pressed_bind("build")) { g_net.send_input(0, g_net.my_facing); run_survival_build_menu(g_net); continue; }
 			if (g_profile.key_pressed_bind("social")) { g_net.send_input(0, g_net.my_facing); run_social_menu(g_net, g_profile); continue; }
 		}
 
 		// World Combat / Gathering / Doors
-		if (g_profile.key_pressed_bind("attack")) g_net.send_control("ACT|attack");
-		if (g_profile.key_pressed_bind("interact") || (!g_net.map_builder_active && key_pressed(KEY_RETURN))) {
+		bool attacking = !g_net.map_builder_active && !ctrl && !alt && g_profile.key_down_bind("attack");
+		if (attacking && (!held_attack || attack_repeat.elapsed >= 125)) {
+			attack_repeat.restart();
+			g_net.send_control("ACT|attack");
+		}
+		held_attack = attacking;
+		if (!g_net.map_builder_active && !ctrl && !alt && (g_profile.key_pressed_bind("interact") || key_pressed(KEY_RETURN))) {
 			g_net.send_control("ACT|interact");
 		}
 		bool use_jump_shared = (g_profile.get_bind_key("use_hand") == g_profile.get_bind_key("jump"));
 		if (!g_net.map_builder_active && !ctrl && !alt && (!use_jump_shared || !shift) && g_profile.key_pressed_bind("use_hand")) {
-			g_net.send_control("ACT|use_hand");
+			bool empty_hands = g_net.left_hand_id == "" && g_net.right_hand_id == "" && !is_pk_map(g_net.current_map_slug);
+			g_net.send_control(empty_hands ? "ACT|interact" : "ACT|use_hand");
 		}
-		if (g_profile.key_pressed_bind("lock")) g_net.send_control("ACT|lock");
-		if (g_profile.key_pressed_bind("repair")) g_net.send_control("ACT|repair");
+		if (!g_net.map_builder_active && g_profile.key_pressed_bind("lock")) g_net.send_control("ACT|lock");
+		if (!ctrl && !g_net.map_builder_active && g_profile.key_pressed_bind("repair")) g_net.send_control("ACT|repair");
 
-		// Turning: 45/90 snap OR Shift + smooth turn for bisecting 3D sounds
-		if (!g_net.map_builder_active) {
-			if (shift) {
-				if (g_profile.key_down_bind("turn_left") && smooth_turn_timer.elapsed >= 16) {
-					smooth_turn_timer.restart();
-					g_net.smooth_facing = turn_smooth(g_net.smooth_facing, 130.0 * dt, -1);
-					g_net.my_facing = round_deg(g_net.smooth_facing);
-				}
-				if (g_profile.key_down_bind("turn_right") && smooth_turn_timer.elapsed >= 16) {
-					smooth_turn_timer.restart();
-					g_net.smooth_facing = turn_smooth(g_net.smooth_facing, 130.0 * dt, 1);
-					g_net.my_facing = round_deg(g_net.smooth_facing);
-				}
-			} else {
-				if (g_profile.key_pressed_bind("turn_left")) {
-					g_net.my_facing = snap_deg(g_net.my_facing, g_profile.turn_snap_deg, -1);
-					g_net.smooth_facing = double(g_net.my_facing);
-					g_audio.play_ui_cue("menu_move.ogg", 0.45f);
-					say(compass_name(double(g_net.my_facing)), true);
-				}
-				if (g_profile.key_pressed_bind("turn_right")) {
-					g_net.my_facing = snap_deg(g_net.my_facing, g_profile.turn_snap_deg, 1);
-					g_net.smooth_facing = double(g_net.my_facing);
-					g_audio.play_ui_cue("menu_move.ogg", 0.45f);
-					say(compass_name(double(g_net.my_facing)), true);
-				}
-			}
-		}
+		if (!g_net.map_builder_active && !ctrl && !alt)
+			update_heading(g_profile, shift, dt, g_net.my_facing, g_net.smooth_facing);
+		uint mask = g_net.map_builder_active ? 0 : travel_input_mask(g_profile, shift, ctrl, alt);
 
-		// Movement & Continuous Stair Climb bitmask sent at tick cadence (~33ms) or immediately on change
-		uint mask = 0;
-		if (!g_net.map_builder_active) {
-			if (g_profile.key_down_bind("move_fwd") || key_down(KEY_UP)) mask |= IN_FWD;
-			if (g_profile.key_down_bind("move_back") || key_down(KEY_DOWN)) mask |= IN_BACK;
-			if (g_profile.key_down_bind("step_left")) mask |= IN_LEFT;
-			if (g_profile.key_down_bind("step_right")) mask |= IN_RIGHT;
-			if (shift) mask |= IN_SPRINT;
-			if ((use_jump_shared ? shift : true) && g_profile.key_down_bind("jump")) mask |= IN_JUMP;
-			if (g_profile.key_down_bind("block")) mask |= IN_BLOCK;
-			if (g_profile.key_down_bind("climb_up")) mask |= IN_CLIMB_UP;
-			if (g_profile.key_down_bind("climb_down")) mask |= IN_CLIMB_DOWN;
-		}
-
-		if (mask != last_sent_mask || g_net.my_facing != last_sent_facing || input_send_timer.elapsed >= uint64(TICK_MS)) {
+		bool send_turn = g_net.my_facing != last_sent_facing && (!shift || input_send_timer.elapsed >= 16);
+		if (mask != last_sent_mask || send_turn || input_send_timer.elapsed >= uint64(TICK_MS)) {
 			g_net.send_input(mask, g_net.my_facing);
 			last_sent_mask = mask;
 			last_sent_facing = g_net.my_facing;
@@ -404,10 +498,32 @@ int run_client_smoke_test() {
 	mm.add_item("Test Item", "test");
 	if (mm.item_count != 1) return 1;
 	if (!file_exists(sfx_path("ui/menu_move.ogg"))) return 2;
+	if (g_cli_verify_pack) {
+		if (!g_library.enabled || !g_library.menus || @mm.pack_file == null || g_library.names.length() != 7985) return 8;
+		// Validate actual streams from the beginning and end of the sorted library
+		// and the same mixed set of UI, movement and world cues as gameplay.
+		string[] clips = {g_library.names[0], g_library.names[g_library.names.length() - 1]};
+		string[] cues = {"ui/menu_move.ogg", "steps/grass_1.ogg", "survival/campfire_loop.ogg", "world/bite.ogg", "music/library_1.ogg"};
+		for (uint i = 0; i < cues.length(); i++) {
+			pack_file@ bank;
+			string name = resolve_cue(cues[i], bank);
+			if (name == "" || @bank == null) return 9;
+			clips.insert_last(name);
+		}
+		for (uint i = 0; i < clips.length(); i++) {
+			sound sample;
+			if (!sample.stream(clips[i], g_library.source_for(clips[i]))) return 10;
+			sample.close();
+		}
+	}
 
-	if (g_cli_host.length() > 0) {
-		if (!g_net.start_connect(g_cli_host, g_cli_port, g_profile, 4000)) return 3;
-		if (!g_net.auth_with_register("SmokeUser", "smokepass123", true, 4000)) return 4;
+	if (g_cli_offline || g_cli_host.length() > 0) {
+		if (g_cli_offline) {
+			if (!g_net.start_offline(g_profile)) return 7;
+		} else {
+			if (!g_net.start_connect(g_cli_host, g_cli_port, g_profile, 4000)) return 3;
+			if (!g_net.auth_with_register("SmokeUser", "smokepass123", true, 4000)) return 4;
+		}
 		timer wt;
 		while (wt.elapsed < 3500 && (!g_net.map_loaded || !g_net.snap_received)) {
 			wait(5);
@@ -420,6 +536,11 @@ int run_client_smoke_test() {
 		timer pt;
 		while (pt.elapsed < 350) { wait(5); g_net.pump(); }
 		if (g_net.ping_rtt_ms < 0) return 6;
+		if (g_cli_offline && g_cli_verify_pack) {
+			if (@g_net.net != null || !g_net.expeditions || g_net.who_list.length() != 18 || g_net.offline.ctx.maps.length() != 11) return 11;
+			if (!g_cli_headless && (@g_audio.active_map == null || g_audio.emitter_slots.length() == 0)) return 12;
+			if (!g_net.save_offline(false)) return 13;
+		}
 		g_net.disconnect_clean();
 	}
 	g_audio.stop_world_audio();
@@ -447,7 +568,7 @@ void main() {
 		exit(rc);
 	}
 
-	if (g_cli_autoconnect) {
+	if (g_cli_autoconnect && !g_cli_offline) {
 		string h = g_cli_host.length() > 0 ? g_cli_host : LOCAL_SERVER_HOST;
 		if (handle_auth_flow(h, g_cli_port)) {
 			run_world_session();
@@ -458,8 +579,10 @@ void main() {
 	}
 
 	g_audio.set_menu_music(true);
-	string selected_connect_host = MAIN_SERVER_HOST;
+	string selected_connect_host = g_cli_host.length() > 0 ? g_cli_host : MAIN_SERVER_HOST;
 
+	bool launch_offline = g_cli_offline;
+	int main_focus = 0;
 	while (true) {
 		menu mm;
 		init_std_menu(mm, GAME_NAME + ". Main Menu. %0 options.");
@@ -467,21 +590,29 @@ void main() {
 			mm.intro_interrupt = false;
 			g_preserve_main_speech = false;
 		}
+		mm.add_item(g_profile.offline_name == "Player" ? "Play Offline" : "Play Offline as " + g_profile.offline_name, "offline");
 		mm.add_item("Connect", "connect");
+		mm.add_item("Offline characters and new world", "characters");
+		mm.add_item("Keyboard layout, " + g_profile.layout_name(), "layout");
 		mm.add_item("Settings and Audio Mixer", "settings");
 		mm.add_item("Interactive Audio Tutorial", "tutorial");
 		mm.add_item("Learn Game Sounds", "sounds");
+		mm.add_item("Quick start", "quick_start");
 		mm.add_item("Credits", "credits");
 		mm.add_item("Exit Game", "exit");
+		if (main_focus > 0) {
+			mm.focus_first_item = false;
+			mm.set_focused_item(main_focus, false);
+		}
 
-		while (mm.monitor()) {
+		while (!launch_offline && mm.monitor()) {
 			wait(5);
 			g_audio.tick_menu_audio();
 			if (!SCRIPT_COMPILED) {
 				if (key_pressed(KEY_F1)) {
 					selected_connect_host = MAIN_SERVER_HOST;
 					g_audio.play_ui_cue("ui/menu_move.ogg", 0.7f);
-					say("Main server", true);
+					say(MAIN_SERVER_HOST.length() > 0 ? "Main server" : "No public server is configured.", true);
 				} else if (key_pressed(KEY_F2)) {
 					selected_connect_host = LOCAL_SERVER_HOST;
 					g_audio.play_ui_cue("ui/menu_move.ogg", 0.7f);
@@ -490,7 +621,9 @@ void main() {
 			}
 		}
 
-		string sel = mm.selected_item_id;
+		string sel = launch_offline ? "offline" : mm.selected_item_id;
+		if (!launch_offline) main_focus = mm.focused_item;
+		launch_offline = false;
 		if (sel.length() == 0 || sel == "exit") {
 			g_audio.play_ui_cue("menu_back.ogg", 0.8f);
 			say("Goodbye.", true);
@@ -498,11 +631,38 @@ void main() {
 			while (qt.elapsed < 450) { wait(5); g_audio.tick_menu_audio(); }
 			break;
 		}
-		if (sel == "connect") {
-			string target_host = SCRIPT_COMPILED ? MAIN_SERVER_HOST : selected_connect_host;
-			if (handle_auth_flow(target_host, DEFAULT_PORT)) run_world_session();
+		string target_host = selected_connect_host;
+		uint16 target_port = g_cli_port;
+		if (sel == "connect") sel = choose_connection(target_host, target_port);
+		string previous_name = g_profile.offline_name;
+		if (sel == "characters") {
+			string chosen = choose_offline_character(g_profile);
+			if (chosen == "") continue;
+			g_profile.offline_name = chosen;
+			sel = "offline";
+		}
+		if (sel == "offline") {
+			say("Loading offline world.", true);
+			if (g_net.start_offline(g_profile)) {
+				if (previous_name != g_profile.offline_name && !g_profile.save_settings())
+					say("Character loaded. Select the character again next time because settings could not be saved.", true);
+				run_world_session();
+				if (g_net.disconnect_reason.length() > 0) g_preserve_main_speech = true;
+			} else {
+				g_profile.offline_name = previous_name;
+				g_audio.play_ui_cue("error.ogg", 0.9f);
+				say(g_net.disconnect_reason, true);
+				g_preserve_main_speech = true;
+			}
 			g_net.disconnect_clean();
 			g_audio.set_menu_music(true);
+		} else if (sel == "connect" || sel == "custom") {
+			if (handle_auth_flow(target_host, target_port, false, sel == "custom")) run_world_session();
+			g_net.disconnect_clean();
+			g_audio.set_menu_music(true);
+		} else if (sel == "layout") {
+			run_layout_menu(g_profile, null);
+			g_preserve_main_speech = true;
 		} else if (sel == "settings") {
 			run_settings_menu(g_profile, null);
 		} else if (sel == "tutorial") {
@@ -510,6 +670,8 @@ void main() {
 			g_audio.set_menu_music(true);
 		} else if (sel == "sounds") {
 			run_learn_sounds_menu(null);
+		} else if (sel == "quick_start") {
+			run_doc_reader(null, "Quick start", "QUICKSTART.md", "Read docs/QUICKSTART.md in your game folder.");
 		} else if (sel == "credits") {
 			run_credits_menu(null);
 		}

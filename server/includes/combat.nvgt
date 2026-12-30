@@ -1,7 +1,7 @@
 // Server-authoritative combat: melee swings, guard blocking, ranged bows/arrows,
 // consensual duels, map-scoped PvP zones, damage, death & respawn.
 
-#include "world.nvgt"
+#include "arenas.nvgt"
 
 void combat_respawn_player(ServerCtx@ ctx, PlayerSession@ ps) {
 	world_respawn_player(ctx, ps);
@@ -10,9 +10,14 @@ void combat_respawn_player(ServerCtx@ ctx, PlayerSession@ ps) {
 void combat_damage_player(ServerCtx@ ctx, PlayerSession@ victim, int dmg, const string&in attacker_name, bool attacker_is_player, double src_x, double src_y, double src_z, uint64 now_ms) {
 	if (@victim == null || !victim.authed || victim.peer_id == 0) return;
 	string mslug = victim.current_map;
+	victim.last_hurt = now_ms;
+	end_rest(ctx, victim);
+	if (@victim.arena == null && victim.equipped_armor_id == "iron_vest") dmg = clampi((dmg * 3 + 3) / 4, 1, dmg);
 	int final_dmg = dmg;
 	if (victim.blocking) {
-		final_dmg = dmg / 3;
+		bool shield = @victim.arena == null && (victim.left_hand_id == "buckler" || victim.right_hand_id == "buckler");
+		bool in_front = abs(angle_diff_deg(victim.facing, round_deg(bearing_to(victim.x, victim.y, src_x, src_y)))) <= 65;
+		final_dmg = dmg / (shield && in_front ? 6 : 3);
 		if (final_dmg < 1) final_dmg = 1;
 		ctx.broadcast_sfx_3d(mslug, "threat", "combat/hit_block.ogg", victim.x, victim.y, victim.z, 0.9, 20.0);
 		ctx.send_speech(victim, MBUF_GAME, true, "Blocked " + attacker_name + ", took " + final_dmg + " damage.");
@@ -21,7 +26,13 @@ void combat_damage_player(ServerCtx@ ctx, PlayerSession@ victim, int dmg, const 
 		ctx.send_speech(victim, MBUF_GAME, true, attacker_name + " hit you for " + final_dmg + " damage. Health " + clampi(victim.hp - final_dmg, 0, 100) + ".");
 	}
 	victim.hp = clampi(victim.hp - final_dmg, 0, 100);
-	if (victim.hp > 0) return;
+	if (victim.hp > 0) {
+		if (attacker_is_player) {
+			PlayerSession@ atk = ctx.find_session_by_name(attacker_name);
+			if (@atk != null) ctx.send_speech(atk, MBUF_GAME, false, (victim.blocking ? "Guarded. " : "") + victim.name + ", " + final_dmg + " damage, " + victim.hp + " health.");
+		}
+		return;
+	}
 
 	ctx.broadcast_sfx_3d(mslug, "threat", "combat/death.ogg", victim.x, victim.y, victim.z, 0.95, 30.0);
 	if (@victim.account != null) { victim.account.deaths++; ctx.accounts.dirty = true; }
@@ -29,26 +40,33 @@ void combat_damage_player(ServerCtx@ ctx, PlayerSession@ victim, int dmg, const 
 	if (attacker_is_player) {
 		PlayerSession@ atk = ctx.find_session_by_name(attacker_name);
 		if (@atk != null && @atk.account != null) { atk.account.kills_pvp++; ctx.accounts.dirty = true; }
+		if (@victim.arena != null) {
+			arena_defeat(ctx, ctx.player_map(victim), victim, atk, now_ms);
+			return;
+		}
 		ctx.broadcast_speech_map(mslug, MBUF_GAME, false, attacker_name + " defeated " + victim.name + ".");
 	} else {
 		ctx.broadcast_speech_map(mslug, MBUF_GAME, false, victim.name + " was killed by " + attacker_name + ".");
 	}
-	if (victim.duel_opponent.length() > 0) {
-		PlayerSession@ opp = ctx.find_session_by_name(victim.duel_opponent);
-		if (@opp != null) {
-			opp.duel_opponent = "";
-			opp.duel_until_ms = 0;
-			ctx.send_speech(opp, MBUF_GAME, true, "You won the duel against " + victim.name + ".");
-		}
-	}
+	if (attacker_is_player && victim.duel_opponent == attacker_name)
+		world_end_duel(ctx, victim, "You won the duel against " + victim.name + ".");
 	ctx.send_speech(victim, MBUF_GAME, true, attacker_name + " killed you.");
 	world_respawn_player(ctx, victim);
 }
 
 bool combat_can_pvp(ServerCtx@ ctx, PlayerSession@ a, PlayerSession@ b, uint64 now_ms) {
 	if (@a == null || @b == null || @a == @b || a.current_map != b.current_map) return false;
-	if (a.duel_opponent.lower() == b.name.lower() && now_ms < a.duel_until_ms) return true;
+	if (!a.authed || !b.authed || a.peer_id == 0 || b.peer_id == 0) return false;
 	MapInstance@ mi = ctx.player_map(a);
+	if (@a.arena != null || @b.arena != null || is_pk_map(a.current_map)) {
+		return @mi != null && mi.map.pvp_enabled && arena_member(a, mi) && arena_member(b, mi)
+			&& mi.round_end > now_ms && a.arena.protected_until_ms <= now_ms && b.arena.protected_until_ms <= now_ms;
+	}
+	if (now_ms < a.duel_until_ms || now_ms < b.duel_until_ms)
+		return a.duel_opponent == b.name && b.duel_opponent == a.name
+			&& now_ms < a.duel_until_ms && now_ms < b.duel_until_ms;
+	// Travelling companions are allies except during a mutually accepted duel.
+	if (@a.survivor != null || @b.survivor != null) return false;
 	if (@mi == null || !mi.map.pvp_enabled) return false;
 	if (mi.map.is_safe_at(a.x, a.y, a.z) || mi.map.is_safe_at(b.x, b.y, b.z)) return false;
 	return true;
@@ -63,6 +81,7 @@ void combat_handle_mob_death(ServerCtx@ ctx, MapInstance@ mi, WildlifeMob@ mob, 
 	}
 	if (@killer != null) {
 		if (@killer.account != null) { killer.account.kills_pve++; ctx.accounts.dirty = true; }
+		if (!mob.is_bot) journal_award(ctx, killer, TASK_HUNT);
 		ctx.send_speech(killer, MBUF_GAME, true, "You defeated " + mname + ". Loot dropped at its spot.");
 	}
 }
@@ -74,8 +93,15 @@ void combat_handle_attack(ServerCtx@ ctx, PlayerSession@ ps, uint64 now_ms) {
 
 	ItemStack@ eq = ps.active_item();
 	ItemDef@ wdef = @eq != null ? find_item(eq.id) : null;
+	if (@ps.arena != null) {
+		if (mi.round_end <= now_ms) {
+			ctx.send_speech(ps, MBUF_GAME, false, "Wait for the next round.");
+			return;
+		}
+		@wdef = find_item(ps.arena.weapon);
+	}
 	uint64 cd = @wdef != null && wdef.cooldown_ms > 0 ? uint64(wdef.cooldown_ms) : 650;
-	if (now_ms - ps.last_attack_ms < cd) return;
+	if (ps.last_attack_ms > 0 && now_ms < ps.last_attack_ms + cd) return;
 	ps.last_attack_ms = now_ms;
 
 	if (ps.stamina < 5) {
@@ -83,16 +109,22 @@ void combat_handle_attack(ServerCtx@ ctx, PlayerSession@ ps, uint64 now_ms) {
 		ctx.send_speech(ps, MBUF_GAME, false, "Too exhausted to attack.");
 		return;
 	}
+	if (@ps.arena != null) ps.arena.protected_until_ms = 0;
 	ps.stamina = clampi(ps.stamina - 4, 0, 100);
 
 	if (@wdef != null && wdef.id == "wooden_bow") {
-		if (ps.count_item("arrow") < 1) {
+		if ((@ps.arena != null ? ps.arena.arrows : ps.count_item("arrow")) < 1) {
 			ctx.send_sfx_to(ps, "self", "ui/error.ogg", ps.x, ps.y, ps.z, 0.7);
 			ctx.send_speech(ps, MBUF_GAME, true, "Out of arrows.");
 			return;
 		}
-		ps.remove_item("arrow", 1);
-		ctx.send_inv(ps);
+		if (@ps.arena != null) {
+			ps.arena.arrows--;
+			if (ps.arena.arrows <= 2) ctx.send_speech(ps, MBUF_GAME, false, "" + ps.arena.arrows + " arrows left.");
+		} else {
+			ps.remove_item("arrow", 1);
+			ctx.send_inv(ps);
+		}
 		ctx.broadcast_sfx_3d(mi.slug, "actors", "combat/bow_release.ogg", ps.x, ps.y, ps.z, 0.9, 25.0);
 
 		ArrowProjectile ap;
@@ -114,23 +146,29 @@ void combat_handle_attack(ServerCtx@ ctx, PlayerSession@ ps, uint64 now_ms) {
 
 	int dmg = (@wdef != null && wdef.damage > 0) ? wdef.damage : 10;
 	double rng = (@wdef != null && wdef.range > 0.5) ? wdef.range : 2.3;
-	ctx.broadcast_sfx_3d(mi.slug, "actors", "combat/swing_melee.ogg", ps.x, ps.y, ps.z, 0.85, 20.0);
+	string swing = "combat/swing_melee.ogg";
+	if (@wdef != null && wdef.id.ends_with("axe")) swing = "combat/axe.ogg";
+	else if (@wdef != null && wdef.id.ends_with("spear")) swing = "combat/spear.ogg";
+	else if (@wdef != null && wdef.id == "iron_sword") swing = "combat/sword.ogg";
+	ctx.broadcast_sfx_3d(mi.slug, "actors", swing, ps.x, ps.y, ps.z, 0.85, 20.0);
 
 	bool hit_any = false;
-	if (ps.duel_opponent.length() > 0 && now_ms < ps.duel_until_ms) {
-		for (uint i = 0; i < ctx.sessions.length(); i++) {
-			PlayerSession@ other = ctx.sessions[i];
-			if (@other == @ps || !other.authed || other.peer_id == 0) continue;
-			if (other.name.lower() != ps.duel_opponent.lower()) continue;
-			if (!combat_can_pvp(ctx, ps, other, now_ms)) continue;
-			double d = get_3d_distance(ps.x, ps.y, ps.z, other.x, other.y, other.z);
-			if (d > rng) continue;
-			double brg = bearing_to(ps.x, ps.y, other.x, other.y);
-			if (d > 0.9 && abs(angle_diff_deg(ps.facing, int(brg + 0.5))) > 65) continue;
-			hit_any = true;
-			combat_damage_player(ctx, other, dmg, ps.name, true, ps.x, ps.y, ps.z, now_ms);
-			break;
-		}
+	PlayerSession@ best;
+	double nearest = rng + 0.001;
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ other = ctx.sessions[i];
+		if (!combat_can_pvp(ctx, ps, other, now_ms)) continue;
+		double d = get_3d_distance(ps.x, ps.y, ps.z, other.x, other.y, other.z);
+		if (d > rng || d >= nearest) continue;
+		if (d > 0.9 && abs(angle_diff_deg(ps.facing, round_deg(bearing_to(ps.x, ps.y, other.x, other.y)))) > 65) continue;
+		if (mi.map.segment_occluded(ps.x, ps.y, ps.z + 1, other.x, other.y, other.z + 1)) continue;
+		@best = other;
+		nearest = d;
+		if (ps.duel_opponent == other.name && now_ms < ps.duel_until_ms) break;
+	}
+	if (@best != null && (@ps.arena != null || ps.duel_opponent == best.name)) {
+		combat_damage_player(ctx, best, dmg, ps.name, true, ps.x, ps.y, ps.z, now_ms);
+		return;
 	}
 
 	if (!hit_any) {
@@ -141,6 +179,7 @@ void combat_handle_attack(ServerCtx@ ctx, PlayerSession@ ps, uint64 now_ms) {
 			double brg = bearing_to(ps.x, ps.y, mob.x, mob.y);
 			int diff = abs(angle_diff_deg(ps.facing, int(brg + 0.5)));
 			if (d > 0.9 && diff > 65) continue;
+			if (mi.map.segment_occluded(ps.x, ps.y, ps.z + 1, mob.x, mob.y, mob.z + 1)) continue;
 			hit_any = true;
 			mob.hp -= dmg;
 			mob.aggro_peer = ps.peer_id;
@@ -158,19 +197,9 @@ void combat_handle_attack(ServerCtx@ ctx, PlayerSession@ ps, uint64 now_ms) {
 		}
 	}
 
-	if (!hit_any) {
-		for (uint i = 0; i < ctx.sessions.length(); i++) {
-			PlayerSession@ other = ctx.sessions[i];
-			if (@other == @ps || !other.authed || other.peer_id == 0) continue;
-			if (!combat_can_pvp(ctx, ps, other, now_ms)) continue;
-			double d = get_3d_distance(ps.x, ps.y, ps.z, other.x, other.y, other.z);
-			if (d > rng) continue;
-			double brg = bearing_to(ps.x, ps.y, other.x, other.y);
-			if (d > 0.9 && abs(angle_diff_deg(ps.facing, int(brg + 0.5))) > 65) continue;
-			hit_any = true;
-			combat_damage_player(ctx, other, dmg, ps.name, true, ps.x, ps.y, ps.z, now_ms);
-			break;
-		}
+	if (!hit_any && @best != null) {
+		combat_damage_player(ctx, best, dmg, ps.name, true, ps.x, ps.y, ps.z, now_ms);
+		return;
 	}
 
 	if (!hit_any && !mi.map.is_safe_at(ps.x, ps.y, ps.z)) {
@@ -206,10 +235,17 @@ void combat_step_arrows(ServerCtx@ ctx, double dt, uint64 now_ms) {
 		for (int i = int(mi.arrows.length()) - 1; i >= 0; i--) {
 			ArrowProjectile@ ap = mi.arrows[uint(i)];
 			if (now_ms >= ap.expires_ms) { mi.arrows.remove_at(uint(i)); continue; }
+			PlayerSession@ shooter = ctx.find_session_by_peer(ap.owner_peer);
+			if (@shooter == null || !shooter.authed || shooter.current_map != mi.slug || shooter.name != ap.owner_name
+				|| (is_pk_map(mi.slug) && mi.round_end <= now_ms)) {
+				mi.arrows.remove_at(uint(i));
+				continue;
+			}
+			double old_x = ap.x, old_y = ap.y;
 			ap.x += ap.vx * dt;
 			ap.y += ap.vy * dt;
 			string mat;
-			if (mi.map.blocked_by_wall(ap.x, ap.y, ap.z, 0.15, mat)) {
+			if (mi.map.blocked_by_wall(ap.x, ap.y, ap.z, 0.15, mat) || mi.map.segment_occluded(old_x, old_y, ap.z, ap.x, ap.y, ap.z)) {
 				ctx.broadcast_sfx_3d(mi.slug, "world", "steps/wall_bump_wood.ogg", ap.x, ap.y, ap.z, 0.75, 22.0);
 				mi.arrows.remove_at(uint(i));
 				continue;
@@ -217,7 +253,7 @@ void combat_step_arrows(ServerCtx@ ctx, double dt, uint64 now_ms) {
 			bool consumed = false;
 			for (int m = int(mi.mobs.length()) - 1; m >= 0; m--) {
 				WildlifeMob@ mob = mi.mobs[uint(m)];
-				if (get_2d_distance(ap.x, ap.y, mob.x, mob.y) <= 0.85) {
+				if (abs(ap.z - mob.z - 1.0) <= 1.2 && get_2d_distance(ap.x, ap.y, mob.x, mob.y) <= 0.85) {
 					mob.hp -= ap.damage;
 					mob.aggro_peer = ap.owner_peer;
 					PlayerSession@ killer = ctx.find_session_by_peer(ap.owner_peer);
@@ -234,13 +270,12 @@ void combat_step_arrows(ServerCtx@ ctx, double dt, uint64 now_ms) {
 			}
 			if (consumed) { mi.arrows.remove_at(uint(i)); continue; }
 
-			PlayerSession@ shooter = ctx.find_session_by_peer(ap.owner_peer);
 			for (uint p = 0; p < ctx.sessions.length(); p++) {
 				PlayerSession@ other = ctx.sessions[p];
 				if (@other == null || other.peer_id == ap.owner_peer || !other.authed || other.peer_id == 0) continue;
 				if (other.current_map != mi.slug) continue;
 				if (!combat_can_pvp(ctx, shooter, other, now_ms)) continue;
-				if (get_2d_distance(ap.x, ap.y, other.x, other.y) <= 0.8) {
+				if (abs(ap.z - other.z - 1.0) <= 1.2 && get_2d_distance(ap.x, ap.y, other.x, other.y) <= 0.8) {
 					combat_damage_player(ctx, other, ap.damage, ap.owner_name, true, ap.x, ap.y, ap.z, now_ms);
 					consumed = true;
 					break;

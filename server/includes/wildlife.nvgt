@@ -217,6 +217,7 @@ void wildlife_step_map(ServerCtx@ ctx, MapInstance@ mi, double dt, uint64 now_ms
 		for (uint p = 0; p < ctx.sessions.length(); p++) {
 			PlayerSession@ ps = ctx.sessions[p];
 			if (!ps.authed || ps.peer_id == 0 || ps.current_map != mi.slug || mi.map.is_safe_at(ps.x, ps.y, ps.z)) continue;
+			if (@ps.survivor != null && ctx.offline && ctx.sessions[0].current_map != mi.slug) continue;
 			double d = get_3d_distance(mob.x, mob.y, mob.z, ps.x, ps.y, ps.z);
 			if (mob.aggro_peer == ps.peer_id && d <= sp.aggro_range * 1.5) {
 				@target = @ps;
@@ -232,7 +233,9 @@ void wildlife_step_map(ServerCtx@ ctx, MapInstance@ mi, double dt, uint64 now_ms
 		if (mob.ai_state == AI_WINDUP) {
 			mob.vx = 0.0; mob.vy = 0.0;
 			if (now_ms >= mob.windup_end_ms) {
-				if (@target != null && get_3d_distance(mob.x, mob.y, mob.z, target.x, target.y, target.z) <= sp.attack_range + 0.6 && !mi.map.is_safe_at(target.x, target.y, target.z)) {
+				if (@target != null && get_3d_distance(mob.x, mob.y, mob.z, target.x, target.y, target.z) <= sp.attack_range + 0.6
+					&& !mi.map.is_safe_at(target.x, target.y, target.z)
+					&& !mi.map.segment_occluded(mob.x, mob.y, mob.z + 1, target.x, target.y, target.z + 1)) {
 					combat_damage_player(ctx, target, sp.damage, mob.name, false, mob.x, mob.y, mob.z, now_ms);
 				}
 				mob.ai_state = AI_STALK;
@@ -314,6 +317,7 @@ void wildlife_step_all(ServerCtx@ ctx, double dt, uint64 now_ms) {
 	}
 	for (uint i = 0; i < ctx.maps.length(); i++) {
 		wildlife_step_spawn_zones(ctx, ctx.maps[i], now_ms);
-		wildlife_step_map(ctx, ctx.maps[i], dt, now_ms);
+		if (!ctx.offline || ctx.sessions.length() == 0 || ctx.sessions[0].current_map == ctx.maps[i].slug)
+			wildlife_step_map(ctx, ctx.maps[i], dt, now_ms);
 	}
 }

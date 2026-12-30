@@ -1,0 +1,46 @@
+// Semantic cue names are part of the world format. Every additional cue has
+// an equivalent in the small sound set that ships with the source tree.
+string stock_cue(const string&in cue) {
+	if (cue.starts_with("gestures/")) return "ui/msg_chat.ogg";
+	if (cue == "ui/look.ogg" || cue == "ui/look_on.ogg") return "ui/menu_select.ogg";
+	if (cue == "ui/look_off.ogg" || cue == "survival/stand.ogg") return "ui/menu_back.ogg";
+	if (cue == "survival/rest.ogg") return "ui/menu_select.ogg";
+	if (cue == "survival/bind.ogg" || cue == "survival/boil.ogg" || cue == "survival/grill.ogg") return "survival/craft_ok.ogg";
+	if (cue == "survival/fill_flask.ogg") return "survival/water_scoop.ogg";
+	if (cue.starts_with("survival/gather_")) return "survival/forage_berry.ogg";
+	if (cue == "world/net.ogg") return "survival/water_scoop.ogg";
+	if (cue.starts_with("hands/")) return "ui/menu_select.ogg";
+	if (cue.starts_with("music/library_")) return "music/menu_theme.ogg";
+	if (cue == "ui/msg_ooc.ogg") return "ui/msg_chat.ogg";
+	if (cue == "ui/stow.ogg") return "ui/menu_back.ogg";
+	if (cue == "world/coins.ogg") return "survival/craft_ok.ogg";
+	if (cue == "ambience/harbour.ogg" || cue == "ambience/marsh.ogg" || cue == "ambience/falls.ogg") return "ambience/river_loop.ogg";
+	if (cue == "ambience/desert.ogg" || cue == "ambience/summit.ogg") return "ambience/wind_gust.ogg";
+	if (cue == "ambience/foundry.ogg") return "ambience/indoor_room.ogg";
+	if (cue == "ambience/drips.ogg") return "ambience/cave_loop.ogg";
+	if (cue == "world/cast.ogg" || cue == "world/catch.ogg") return "survival/water_scoop.ogg";
+	if (cue == "world/bite.ogg") return "ui/track_arrived.ogg";
+	if (cue == "world/reel.ogg" || cue == "world/trade.ogg") return "survival/craft_ok.ogg";
+	if (cue == "world/line_break.ogg") return "ui/error.ogg";
+	if (cue == "world/splash.ogg") return "steps/water_splash_big.ogg";
+	if (cue == "world/fuel.ogg") return "survival/campfire_ignite.ogg";
+	if (cue == "combat/pk_end.ogg") return "combat/respawn.ogg";
+	if (cue == "combat/axe.ogg" || cue == "combat/spear.ogg" || cue == "combat/sword.ogg") return "combat/swing_melee.ogg";
+	if (cue == "combat/windup.ogg") return "combat/bow_draw.ogg";
+	if (cue == "wildlife/coyote.ogg") return "wildlife/wolf_howl.ogg";
+	if (cue == "wildlife/coyote_attack.ogg") return "wildlife/wolf_attack.ogg";
+	if (cue == "wildlife/ice_bear.ogg" || cue == "wildlife/ice_bear_attack.ogg") return "wildlife/bear_roar.ogg";
+	if (cue == "wildlife/horse.ogg") return "wildlife/deer_call.ogg";
+	if (cue == "wildlife/boar.ogg") return "wildlife/wolf_growl.ogg";
+	if (cue == "wildlife/boar_attack.ogg" || cue == "wildlife/horse_hurt.ogg") return "wildlife/wolf_hurt.ogg";
+	if (cue == "wildlife/ducks.ogg") return "wildlife/rabbit_rustle.ogg";
+	if (cue == "survival/eat_fish.ogg" || cue == "survival/eat_meat.ogg") return "survival/eat.ogg";
+	if (cue.starts_with("steps/") && cue.ends_with(".ogg") && cue.length() > 12) {
+		string suffix = cue.substr(cue.length() - 6);
+		if (cue.starts_with("steps/snow_")) return "steps/sand" + suffix;
+		if (cue.starts_with("steps/ice_") || cue.starts_with("steps/metal_") || cue.starts_with("steps/gravel_")) return "steps/stone" + suffix;
+		if (cue.starts_with("steps/mud_") || cue.starts_with("steps/marsh_")) return "steps/water" + suffix;
+		if (cue.starts_with("steps/leaves_")) return "steps/grass" + suffix;
+	}
+	return cue;
+}

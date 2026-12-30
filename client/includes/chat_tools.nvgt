@@ -1,0 +1,92 @@
+// Completion replaces only the word around the caret. Further Tabs cycle
+// the same matches without losing text to the right of that word.
+class ChatCompletion {
+	string before, after, applied;
+	string[] matches;
+	uint caret = 0;
+	int selected = -1;
+
+	void clear() { matches.resize(0); selected = -1; applied = ""; }
+
+	void offer(const string&in value, const string&in prefix) {
+		if (value.lower().starts_with(prefix) && matches.find(value) < 0 &&
+			before.length() + value.length() + after.length() <= MAX_CHAT_LEN)
+			matches.insert_last(value);
+	}
+
+	string complete(NetClient@ nc, ChatLine@ line, bool backwards) {
+		if (matches.length() == 0 || line.value != applied || line.cursor != caret) {
+			clear();
+			uint start = line.cursor, finish = line.cursor;
+			while (start > 0 && line.value.substr(start - 1, 1) != " ") start = previous_char(line.value, start);
+			while (finish < line.value.length() && line.value.substr(finish, 1) != " ") finish = next_char(line.value, finish);
+			before = line.value.substr(0, start);
+			after = line.value.substr(finish);
+			string prefix = line.value.substr(start, line.cursor - start).lower();
+			if (start == 0 && prefix.starts_with("/")) {
+				string[] commands = {"/help", "/ooc", "/pm", "/r", "/local", "/team", "/emote", "/follow", "/stay",
+					"/duel", "/accept", "/pk", "/who", "/near", "/uptime", "/motd", "/ping", "/report", "/sc", "/maps"};
+				for (uint i = 0; i < commands.length(); i++) {
+					if ((commands[i] == "/maps" || commands[i] == "/sc") && nc.my_rank < RANK_BUILDER) continue;
+					if ((commands[i] == "/follow" || commands[i] == "/stay") && @nc.offline == null) continue;
+					if ((commands[i] == "/pk" || commands[i] == "/ooc") && !nc.expeditions) continue;
+					offer(commands[i], prefix);
+				}
+			} else {
+				if (prefix.starts_with("@")) { before += "@"; prefix = prefix.substr(1); }
+				for (uint i = 0; i < nc.who_list.length(); i++) {
+					string name = nc.who_list[i].name;
+					if (name == nc.my_name || nc.silenced(name)) continue;
+					offer(name, prefix);
+				}
+				for (uint i = 0; i < nc.ents.length(); i++) {
+					ClientEnt@ ent = nc.ents[i];
+					if (ent.kind != "player" || ent.name == nc.my_name || nc.silenced(ent.name)) continue;
+					offer(ent.name, prefix);
+				}
+			}
+			if (matches.length() == 0) return "No match.";
+			matches.sort_ascending();
+			selected = backwards ? int(matches.length()) - 1 : 0;
+		} else selected = (selected + int(matches.length()) + (backwards ? -1 : 1)) % int(matches.length());
+		string match = matches[uint(selected)];
+		string insert = before + match;
+		if (after == "" && insert.length() < MAX_CHAT_LEN) insert += " ";
+		applied = insert + after;
+		caret = insert.length();
+		line.value = applied;
+		line.cursor = caret;
+		return match + (matches.length() > 1 ? ", " + (selected + 1) + " of " + matches.length() : "");
+	}
+}
+
+// Incoming history has its own cursor. Holding a reference keeps the position
+// stable even after a busy channel drops its oldest stored line.
+class ChatReview {
+	uint channel = BUF_CHAT;
+	buffer_line@ current;
+
+	string switch_channel() {
+		channel = channel == BUF_CHAT ? BUF_OOC : (channel == BUF_OOC ? BUF_PM : BUF_CHAT);
+		@current = null;
+		buffers_init();
+		return buffers[channel].name + ". " + buffers[channel].lines.length() + " lines.";
+	}
+
+	string read(bool older) {
+		buffers_init();
+		message_buffer@ b = buffers[channel];
+		int total = int(b.lines.length());
+		if (total == 0) return b.name + " is empty.";
+		int position = total;
+		if (@current != null) {
+			position = 0;
+			for (int i = total - 1; i >= 0; i--) {
+				if (@current == @b.lines[uint(i)]) { position = i; break; }
+			}
+		}
+		position = clampi(position + (older ? -1 : 1), 0, total - 1);
+		@current = b.lines[uint(position)];
+		return current.text;
+	}
+}

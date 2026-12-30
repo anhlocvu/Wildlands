@@ -1,0 +1,171 @@
+// Authored conversational turns and paired, interruptible OOC threads.
+string small_talk(const string&in topic, uint voice, uint turn, bool more, const string&in zone) {
+	string[] lines;
+	if (topic == "hello") {
+		lines = {
+			"Hey! Heading out or hanging around camp for a bit?",
+			"Hey there! I'm by %z. What are you up to?",
+			"Hi! Just heard someone sprint past. Was that you?",
+			"Hi there. Quiet evening or are we playing a round?",
+			"Good to have you here. Looking for anything?",
+			"Howdy. Just caught up with chat. What did I miss?"
+		};
+	}
+	else if (topic == "music") {
+		lines = {
+			"I play drums. I even end up running in time with my own footsteps.",
+			"Jazz when I cook. Got an album you'd recommend?",
+			"Guitar and coffee. That's my Sunday. What's on your playlist?",
+			"I sing in a choir. The harmony gets stuck in my head for days.",
+			"I record the rain against my window and make little rhythms out of it.",
+			"I turn music down in PK or I'll dance straight into a wall."
+		};
+	}
+	else if (topic == "coffee") {
+		lines = {
+			"Black coffee. Mine went cold while I was looking for the mine exit.",
+			"My vote is tea. And a cinnamon bun if anyone's asking.",
+			"Coffee sounds great. One minute, just one more fish.",
+			"My mug lives well to the left of the keyboard now. Long story."
+		};
+	}
+	else if (topic == "games") {
+		lines = {
+			"I like games where getting lost means finding something new.",
+			"Co-op for me. You handle the map, I'll handle the food.",
+			"I can lose a whole evening to a good fishing game. What do you play?",
+			"A short race or a duel. I always say one more round and end up playing five."
+		};
+	}
+	else if (topic == "happy") {
+		lines = {
+			"Glad to hear it. Anything go especially well today?",
+			"Same here. Hoping that feeling sticks around.",
+			"Glad to hear it! Game or just chatting?"
+		};
+	}
+	else if (topic == "tired") {
+		lines = {
+			"That sounds rough. Want to talk or should I tell a really bad joke?",
+			"Those days drag on. I'll be around if you'd like some company.",
+			"Let's take it easy, then. I've got time."
+		};
+	}
+	else if (topic == "weekend") {
+		lines = {
+			"I might take an audiobook for a long walk. Anything planned?",
+			"Sleep in, take my time over breakfast, no alarms. That's the plan.",
+			"Promised some friends a game night. We'll see who falls asleep first."
+		};
+	}
+	else if (topic == "cinema") {
+		lines = {
+			"I like mysteries where you can tell who's coming before they even speak.",
+			"I keep getting sucked into long series. Know any with short episodes?",
+			"Good audio description makes such a difference, especially when a whole joke is just a look.",
+			"I got back into radio drama recently. Lots of room for imagination."
+		};
+	}
+	else if (topic == "work") {
+		lines = {
+			"Time for a break? I always need a walk after hours at a keyboard.",
+			"I'd enjoy audio editing. Although I'd spend three hours on a single footstep.",
+			"I work best in the morning. Evenings are for games. How about you?"
+		};
+	}
+	else if (topic == "dinner") {
+		lines = {
+			"Homemade pizza with far too much cheese. What goes on yours?",
+			"I make extra pasta and call it tomorrow's lunch. Then I have seconds.",
+			"Tacos any day. I like to toast the corn a little first."
+		};
+	}
+	else if (topic == "laugh") {
+		lines = {
+			"Ha! I'll take that as a compliment.",
+			"Now I'm laughing too. Nearly dropped the keyboard.",
+			"I'd better stop before I'm elected camp comedian."
+		};
+	}
+	else if (topic == "no") {
+		lines = {
+			"Fair enough. What would you like to do instead?",
+			"No problem. Another time.",
+			"Got it. I'll still be here if you want to chat."
+		};
+	}
+	else if (topic == "joke") {
+		lines = {
+			"What did one wall say to the other? Meet you at the corner.",
+			"I had a joke about a broken bow, but it lost all its tension.",
+			"Caught a fish so big I had to scroll twice to find the other end in my pack.",
+			"I asked the echo in the mine for a second opinion. It agreed with everything."
+		};
+	}
+	else if (topic == "sound") {
+		lines = {
+			"I turn ambience down in the mixer so I can hear footsteps behind me.",
+			"Try V next to a wall with headphones. Turn a quarter circle and listen again.",
+			"Found an entire sea in the sound menu. Search for ocean and you'll hear it.",
+			"My favourite is that change from sand to wood underfoot at the pier."
+		};
+	}
+	else if (topic == "gg") {
+		lines = {
+			"GG! Nice sidestep near the end.",
+			"GG. Again? Switching to spear next time.",
+			"Good round. Need to remember to drop my guard and actually swing sometimes.",
+			"GG! Different arena after this one?"
+		};
+	}
+	else if (topic == "thanks") {
+		lines = {
+			"Any time. Give me a shout if you get stuck.",
+			"No trouble! See you by the fire.",
+			"You're welcome. Let me know how it goes.",
+			"Happy to help."
+		};
+	}
+	else if (topic == "bye") {
+		lines = {
+			"See you! Remember to save.",
+			"Take care. I'll keep an ear on chat.",
+			"Safe trip home!",
+			"Catch you next time."
+		};
+	}
+	else {
+		lines = {
+			"Didn't quite catch that. Something in game or just chatting?",
+			"I'm trying to do two things at once here. How did it go for you?",
+			"Lost the thread there. Are you looking for something?",
+			"I'm still here. Planning to play a round or just chat?",
+			"Wait, I might have misunderstood. Could you put it another way?",
+			"Taking a breather by %z. What are you doing next?"
+		};
+	}
+	return lines[(voice + turn + (more ? 1 : 0)) % lines.length()].replace("%z", zone, true);
+}
+
+const string[][] camp_chats = {
+	{"Mira", "Otis", "Ever tried explaining audio games to someone who's never played?", "Handed my brother the headphones and asked him to find the fire. Fifteen seconds."},
+	{"Kite", "Alma", "Fancy a round without bows?", "You always say that when I'm ahead."},
+	{"Jun", "Lin", "Counted the bites yesterday. Three in a row just as I went for my coffee.", "Now you know what to use as bait."},
+	{"Ivo", "Rune", "Who turned down the wind in the mixer? Much easier to hear direction.", "That's your own setting, Ivo. You did it yesterday."},
+	{"Sable", "Nell", "Any trick for remembering what's in each hand?", "Tools left, food right. The pack reads both out too."},
+	{"Bram", "Ember", "I recognise you by that pause just before the corner.", "Good, next time I'll stop two steps earlier."},
+	{"Nell", "Otis", "What's the strangest thing in your pack?", "Eighteen stones. I went out for berries."},
+	{"Rook", "Nox", "Anyone else actually lean sideways when an arrow comes in?", "Yep. My chair creaks and suddenly I think someone's behind me."},
+	{"Lin", "Mira", "I was only testing my headphones for a minute. Now I'm back on the boardwalk.", "A minute is a very flexible unit of time here."},
+	{"Tess", "Juno", "Gravel north and south, dirt east and west. Did I get it right this time?", "Exactly. And stone in the middle of Dune Watch."},
+	{"Fox", "Kite", "Any good way to practise guarding?", "Listen for the windup before the swing. We can take the first round slowly."},
+	{"Otis", "Jun", "Shall we compare last night's dinners?", "If toast counts, absolutely."},
+	{"Rune", "Ivo", "I can find my way up to the bridge without hearing the coordinates now.", "Is it the beacon or the footsteps on the ramp you listen for?"},
+	{"Alma", "Bram", "What do you do between matches?", "Stretch my fingers. And try to work out how you knew where I was."},
+	{"Lin", "Sable", "Which map sounds best in headphones?", "The cave. I love hearing the room open up."},
+	{"Jun", "Mira", "Lost a fish because I started typing in here.", "That's why I leave chat the second I get a bite."},
+	{"Ember", "Rook", "The carpet in the control room is a little too cosy.", "If you fall asleep there, coffee's on you."},
+	{"Ivo", "Nell", "Snow or sand, which would you pick?", "Snow in game, sand on holiday."},
+	{"Sable", "Rune", "Slowed speech down a little today. Picking up all sorts of things I missed.", "I've started browsing old messages while I wait for the boat."},
+	{"Nox", "Tess", "One last round, then I'm doing something useful.", "You said that three rounds ago. Should I keep score?"}
+};

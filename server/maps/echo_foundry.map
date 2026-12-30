@@ -1,0 +1,23 @@
+M|Echo Foundry|46|42|-4|12|metal|ambience/foundry.ogg|1|0|0|night
+S|West furnace|5|21|0|90
+S|East furnace|41|21|0|270
+S|South gate|23|5|0|0
+S|North gate|23|37|0|180
+S|West stair|6|6|0|45
+S|Slag cart|40|36|0|225
+S|Workshop|40|6|0|315
+S|Coal chute|6|36|0|135
+P|Grating|0|0|46|42|0|0|metal|floor|0|y|1
+P|Factory roof|0|0|46|42|9|9|metal|floor|1|y|1
+Z|Casting hall|0|0|46|42|-4|12|metal|ambience/foundry.ogg|0|hall
+Z|West tunnel|1|12|12|30|-1|8|stone|ambience/drips.ogg|0|cave
+Z|East tunnel|34|12|45|30|-1|8|stone|ambience/drips.ogg|0|cave
+Z|Control room|17|16|29|26|-1|8|carpet|ambience/indoor_room.ogg|0|room
+W|West mould|12|8|14|18|0|5|stone|1
+W|West pipe|12|24|14|34|0|5|stone|1
+W|East pipe|32|8|34|18|0|5|stone|1
+W|East mould|32|24|34|34|0|5|stone|1
+W|Control room south|17|15|25|16|0|5|metal|1
+W|Control room north|21|26|29|27|0|5|metal|1
+W|Central column|22|20|24|22|0|5|metal|1
+A|Burner|survival/campfire_loop.ogg|23|2|0|22|0.28

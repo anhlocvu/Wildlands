@@ -1,0 +1,42 @@
+M|Sunscar Basin|82|80|-5|20|sand|ambience/desert.ogg|0|1|0|auto
+S|Caravan Wells|34|9|0|0
+P|Dune sand|0|0|82|80|0|0|sand|floor|0|y|1
+Z|Salt dunes|0|0|82|80|-5|20|sand|ambience/desert.ogg|0|none
+Z|Caravan Wells|22|3|48|20|-1|8|carpet|ambience/desert.ogg|1|none
+Z|Red Gorge|4|24|30|70|-1|12|gravel|ambience/wind_gust.ogg|0|hall
+Z|Date Grove|51|32|78|58|-1|10|leaves|ambience/forest_day.ogg|0|none
+Z|Buried Temple|34|55|53|76|-1|8|stone|ambience/drips.ogg|0|hall
+P|Caravan awning|26|4|43|18|5|5|carpet|floor|1|y|1
+P|Temple ceiling|33|54|54|77|9|9|stone|floor|1|y|1
+W|Temple south west|33|54|40|55|0|8|stone|1
+W|Temple south east|46|54|54|55|0|8|stone|1
+W|Temple west|33|55|34|77|0|8|stone|1
+W|Temple north|34|76|54|77|0|8|stone|1
+W|Temple east|53|55|54|77|0|8|stone|1
+W|Stone sarcophagus|40|63|46|66|0|2|stone|1
+W|Red canyon wall|21|31|24|55|0|10|stone|1
+W|Dune bluff|7|28|11|42|0|9|stone|1
+L|Caravan cistern|41|14|45|17|-1|0|shallow|ambience/river_loop.ogg
+L|Oasis|58|38|70|49|-3|0|deep|ambience/river_loop.ogg
+H|Thorn cactus|39|33|43|36|0|2|8|1600|world/hazard_hit.ogg
+H|Temple fire trench|35|59|40|60|0|2|9|1800|world/hazard_hit.ogg
+A|Caravan fire|survival/campfire_loop.ogg|29|13|0|14|0.45
+A|Oasis spring|ambience/river_loop.ogg|62|44|0|24|0.5
+A|Temple signal|builder/beacon_ping.ogg|43|72|2|21|0.55
+D|Harbour caravan|32|4|36|6|0|3|saltwind_harbour|19|67|0|180|0|world/portal_travel.ogg
+D|Vault shaft|12|61|16|65|0|3|cinder_vault|40|51|0|180|0|world/portal_travel.ogg
+D|East valley road|75|14|79|18|0|3|wildlands_valley|12|24|0|90|0|world/portal_travel.ogg
+R|rock|24|22|0|5|45
+R|iron_vein|17|47|0|6|65
+R|iron_vein|26|51|0|6|60
+R|tree|55|39|0|5|46
+R|tree|73|50|0|5|50
+R|herb_patch|54|47|0|4|45
+R|fruit|71|39|0|6|40
+R|fruit|57|51|0|5|50
+R|crystals|50|70|0|5|77
+R|signal|43|72|0|1|20
+E|Shifting sands|34|24|52|48|0|4|9300|3|coyote|1|always
+E|Red gorge raiders|12|35|20|58|0|4|12000|3|bandit|1|always
+E|Caravan herd|51|6|72|28|0|5|8300|3|horse|1|day
+E|Oasis wildlife|51|34|77|57|0|5|6600|3|rabbit,duck|1|always

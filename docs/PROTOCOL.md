@@ -1,6 +1,30 @@
-# Protocol — Wildlands Online (`PROTO_VERSION = 3`, `GAME_VERSION = "3.0.0"`)
+# Wildlands 3.2 protocol
 
-See the full v3 contracts in [specs/003-stw-maps-system/contracts/protocol.md](file:///C:/Users/LCBoy/Desktop/data/stw/specs/003-stw-maps-system/contracts/protocol.md) and [specs/002-staff-multimap-builder-tracking-verticality/contracts/protocol.md](file:///C:/Users/LCBoy/Desktop/data/stw/specs/002-staff-multimap-builder-tracking-verticality/contracts/protocol.md).
+The game uses version 3 of the wire protocol. See the [map contract](../specs/003-stw-maps-system/contracts/protocol.md) and [builder and staff contract](../specs/002-staff-multimap-builder-tracking-verticality/contracts/protocol.md).
+
+## Optional field actions
+
+The 3.2 server sends `WELCOME|3|name|motd|allow_guests|expeditions|field`. The client checks both capabilities separately. Omitting `field` keeps the older inventory and single-batch actions.
+
+- `ACT|gear|left|item`, `ACT|gear|right|item`, `ACT|gear|equip|item` and `ACT|gear|use|item` refer to stable item IDs. The other operations are `swap`, `stow` and `unequip`. The server replies with the current `INV`.
+- `ACT|craft|recipe|batches` makes 1 to 20 batches. Omitting the count means one. `ACT|combine|recipe|batches` also checks the held ingredients. A failed check leaves the pack unchanged.
+- `ACT|inspect|map_slug|selection` rechecks the map and target. Valid selections are `res:index`, `portal:index`, `drop:id`, `obj:id`, `fuel:id`, `drink` and `fill`. The final `MAP_OBJ` field carries remaining fuel in seconds.
+- `ACT|rest` requests a stance change. `REST|1` and `REST|0` report the current state including interruptions. `ACT|gesture|name` supports clap, whistle, laugh and yawn. Recipients within hearing range get positional sound and text.
+- `BLOCKS|names` is sent privately at sign-in and on changes. The value is a comma-separated list of lowercase player names. Offline pickups use ordinary private or public chat. They run only in the local simulation.
+
+- `SOURCE|map_slug|node_index|harvests|wait_ms` reports a change on the reliable control channel. The map file provides full capacity and the order of the nodes. An initial map sync sends only sources below capacity. Taking the final harvest starts the refill timer. A second update reports recovery.
+- `SPEAK|channel|interrupt|text|hint` permits a final, optional suffix with action names in braces. Each client substitutes its own key labels for those names. Display names, chat and world data remain in ordinary text. No keyboard settings leave the client.
+- `INPUT` accepts a jump tap followed by release in the same server tick. The simulation clears the queued jump after one movement step.
+
+## Optional expedition messages
+
+A 3.1 server appends an `expeditions` capability to `WELCOME|3|name|motd|allow_guests|expeditions`. A client connected to an older server keeps the base actions and local map navigation. Expedition menus and OOC require the capability.
+
+- `EXP|status` requests `EXP_STATE|journal|coins|fish_caught|pk_wins|favours`. The two bit masks use the order in `common/expeditions.nvgt` and `common/favours.nvgt`. Only the server grants coins or changes completion flags.
+- `EXP|travel|slug` transfers to an outpost. `EXP|trade|buy|item|quantity` and `EXP|trade|sell|item|quantity` use the outpost price list. `EXP|give|name|item|quantity` transfers a stack. A destination of `-` drops it on the ground. `EXP|deliver|name` completes a nearby offline request.
+- `PK|join|slug`, `PK|equip|slot`, `PK|status` and `PK|leave` operate on a temporary arena visit. `FACE|degrees` resets client facing after a respawn. The combat handler accepts attacks only during a live round and uses the loan equipment for arena members.
+- `CHAT|ooc|-|text` and `CHAT_MSG|ooc|sender|rank|text` use the normal reliable chat channel and escaped text. `SOCIAL|follow|name` and `SOCIAL|stay|name` are companion orders. The existing `duel_ask` and `duel_acc` operations also work with camp survivors offline.
+- `ACT|interact` handles signal stations. `ACT|use_hand` casts or reels a rod when selected. The simulation owns the bite and catch deadlines.
 
 ## Wire Rules
 1. **Delimiter & Escaping**: Pipe-delimited UTF-8 (`|`). Free-text fields (chat, names, reasons, map labels, raw map lines, announcements) pass through `wire_escape()` (`\` -> `\\`, `|` -> `\p`, `\n` -> `\n`, `\r` dropped) and single-pass `wire_unescape()`.

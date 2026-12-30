@@ -1,0 +1,267 @@
+// The audio library is local to the client. A server can select a known
+// gameplay cue, never a path inside the extra library.
+#include "../../common/sound_refs.nvgt"
+#include "../../common/library_sort.nvgt"
+
+class SoundLibrary {
+	pack_file@ bank; // First bank contains all menu navigation sounds.
+	pack_file@[] banks;
+	dictionary files;
+	bool enabled = true;
+	bool menus = false;
+	string[] names;
+	dictionary clips;
+	dictionary variants;
+	dictionary previous;
+
+	void link(const string&in cue, const string&in base, int count = 0) {
+		string key = cue + ".ogg";
+		string[] available;
+		for (int i = 1; i <= (count > 0 ? count : 1); i++) {
+			string clip = base + (count > 0 ? "" + i : "") + ".ogg";
+			if (files.exists(clip)) available.insert_last(clip);
+		}
+		if (available.length() == 0) return;
+		clips.set(key, available[0]);
+		if (available.length() > 1) variants.set(key, @available);
+	}
+
+	void mount(const string&in path) {
+		if (!file_exists(path)) return;
+		pack_file candidate;
+		if (!candidate.open(path) || candidate.file_count == 0) return;
+		if (@bank == null) @bank = candidate;
+		banks.insert_last(candidate);
+		string[]@ all = candidate.list_files();
+		for (uint i = 0; i < all.length(); i++) {
+			string lower = all[i].lower();
+			if (files.exists(all[i])) continue;
+			if (!lower.ends_with(".ogg") && !lower.ends_with(".wav") && !lower.ends_with(".mp3")) continue;
+			names.insert_last(all[i]);
+			files.set(all[i], @candidate);
+		}
+	}
+
+	pack_file@ source_for(const string&in name) {
+		pack_file@ src;
+		files.get(name, @src);
+		return src;
+	}
+
+	void open(bool use_pack) {
+		enabled = use_pack;
+		if (@bank != null) return;
+		string[] dirs = {"banks", "client/banks", "../client/banks"};
+		for (uint i = 0; i < dirs.length() && @bank == null; i++) {
+			if (!directory_exists(dirs[i])) continue;
+			string[]@ parts = find_files(dirs[i] + "/sounds-*.dat");
+			parts.sort_ascending();
+			for (uint j = 0; j < parts.length(); j++) mount(dirs[i] + "/" + parts[j]);
+		}
+		if (@bank == null) mount("sounds.dat");
+		if (@bank == null) mount("../sounds.dat");
+		if (@bank == null) mount("client/sounds.dat");
+		if (@bank == null) return;
+		sort_library_names(names);
+		string[] surfaces = {"grass", "dirt", "stone", "wood", "sand", "water", "carpet", "snow", "ice", "gravel", "metal", "marsh", "mud", "leaves"};
+		for (uint i = 0; i < surfaces.length(); i++) {
+			string material = surfaces[i];
+			link("steps/" + material, material + "step", 8);
+		}
+		link("steps/jump", "jump");
+		link("steps/land_soft", "grassland");
+		link("steps/land_hard", "grasshardland");
+		link("steps/water_splash_big", "waterland");
+		link("steps/wall_bump_wood", "wallwood");
+		link("steps/wall_bump_stone", "wallstone");
+		link("survival/chop_wood", "treechop", 10);
+		link("survival/tree_fall", "treecrash");
+		link("survival/mine_stone", "stonehit");
+		link("survival/forage_berry", "getberry");
+		link("survival/fill_flask", "getwater");
+		link("survival/gather_reeds", "getgrass");
+		link("survival/gather_herbs", "getleaves");
+		link("survival/gather_wood", "getwood");
+		link("survival/gather_shell", "getshell");
+		link("survival/gather_fruit", "getapple");
+		link("survival/gather_stone", "getrocks");
+		link("survival/boil", "boiling", 5);
+		link("survival/grill", "fry", 3);
+		link("survival/water_scoop", "hand_splash_0", 5);
+		link("survival/drink", "drink", 3);
+		link("survival/eat", "eatberry");
+		link("survival/eat_fish", "eatfish");
+		link("survival/eat_meat", "eatmeat");
+		link("survival/bandage", "openbandaids");
+		link("survival/craft_ok", "inventory_gain_0", 6);
+		link("survival/campfire_ignite", "fire_start_01");
+		link("survival/campfire_loop", "fire_loop_01");
+		link("survival/heartbeat", "heartbeat");
+		link("builder/build_place", "hammerhit", 3);
+		link("builder/build_repair", "hammerhit", 3);
+		link("builder/build_break", "itembreak", 3);
+		link("builder/door_open", "door1open");
+		link("builder/door_close", "door1close");
+		link("builder/chest_open", "openwoodbox");
+		link("builder/chest_close", "closewoodbox");
+		link("combat/swing_melee", "armswing");
+		link("combat/spear", "spearswing");
+		link("combat/sword", "swordswing", 3);
+		link("combat/axe", "axeswing");
+		link("combat/hit_flesh", "hit", 5);
+		link("combat/hit_block", "shieldhit", 10);
+		link("combat/bow_draw", "bowload");
+		link("combat/bow_release", "bowfire");
+		link("combat/hurt", "hurt_0", 4);
+		link("combat/bone_break", "bonebreak", 5);
+		link("combat/duel_start", "pkon");
+		link("combat/pk_end", "pkoff");
+		link("combat/windup", "drawspear");
+		link("multi/countdown_tick", "pktimer");
+		link("wildlife/wolf_growl", "wolfnoise", 5);
+		link("wildlife/wolf_howl", "howl_0", 6);
+		link("wildlife/wolf_attack", "wolfattack");
+		link("wildlife/wolf_hurt", "wolfpain", 5);
+		link("wildlife/bear_roar", "bearnoise", 5);
+		link("wildlife/rabbit_rustle", "rabbitmove_0", 4);
+		link("wildlife/coyote", "coyotenoise", 5);
+		link("wildlife/coyote_attack", "coyoteattack");
+		link("wildlife/ice_bear", "polarbearnoise", 5);
+		link("wildlife/ice_bear_attack", "polarbearattack");
+		link("wildlife/horse", "horse_voice", 2);
+		link("wildlife/horse_hurt", "horse_pain", 3);
+		link("wildlife/boar", "hog_hurt");
+		link("wildlife/boar_attack", "hog_hit", 2);
+		link("wildlife/ducks", "ducks");
+		link("ambience/forest_day", "day_birds_0", 4);
+		link("ambience/forest_night", "night_crickets_0", 4);
+		link("ambience/river_loop", "river_loop_01");
+		link("ambience/rain_loop", "rain_loop_2");
+		link("ambience/settlement_hearth", "village_bed_01");
+		link("ambience/wind_gust", "wind", 5);
+		link("ambience/cave_loop", "cave", 4);
+		link("ambience/summit", "mountain_bed_01");
+		link("ambience/desert", "desert_bed_01");
+		link("ambience/marsh", "swamp_bed_01");
+		link("ambience/harbour", "ocean", 5);
+		link("ambience/drips", "waterdrip");
+		link("ambience/falls", "waterfall_loop_01");
+		link("ambience/foundry", "wood_stove_loop_01");
+		link("world/cast", "fishcast");
+		link("world/net", "net", 15);
+		link("ui/look", "lookaround");
+		link("ui/look_on", "lookon");
+		link("ui/look_off", "lookoff");
+		link("survival/bind", "tie");
+		link("survival/rest", "sleepstart");
+		link("survival/stand", "stand_up_01");
+		link("gestures/clap", "clap");
+		link("gestures/whistle", "whistle");
+		link("gestures/laugh", "laugh1_m");
+		link("gestures/yawn", "yawn_f");
+		link("hands/reed_cord", "drawgrass");
+		link("hands/reed_mat", "drawgrass");
+		link("hands/cast_net", "drawnet");
+		link("hands/buckler", "drawshield");
+		link("hands/fruit_mix", "drawapple");
+		link("hands/fish_parcel", "drawfish");
+		link("hands/mushroom_broth", "drawbowl");
+		link("world/bite", "fishbite");
+		link("world/reel", "fishreal");
+		link("world/catch", "getfish");
+		link("world/line_break", "fishbreak");
+		link("world/splash", "fishsplash", 5);
+		link("world/trade", "invput");
+		link("world/fuel", "fire_fuel_add_01");
+		link("ui/menu_open", "menuopen");
+		link("ui/menu_move", "menumove");
+		link("ui/menu_select", "menuselect");
+		link("ui/menu_back", "menuvolta2");
+		link("ui/menu_edge", "menuedge");
+		link("ui/menu_wrap", "menuwrap");
+		link("ui/inv_open", "invopen");
+		link("ui/inv_close", "invclose");
+		link("ui/cat_switch", "invcat_change");
+		link("ui/msg_chat", "groupchat");
+		link("builder/beacon_ping", "beacon");
+		link("combat/death", "death_01");
+		link("multi/player_join", "join");
+		link("multi/connect_ok", "login");
+		link("multi/level_up", "levelup");
+		link("ui/msg_pm", "pm");
+		link("ui/msg_ooc", "chat");
+		link("ui/staff_alert", "chatadm");
+		link("ui/sonar_ping", "sonartile");
+		link("ui/track_start", "trackingnew");
+		link("ui/track_ping", "track");
+		link("ui/track_lost", "trackgone");
+		link("ui/track_stop", "tracked");
+		link("ui/error", "error");
+		link("ui/stow", "invput");
+		link("world/coins", "coin");
+		link("music/library_1", "menumus");
+		link("music/library_2", "menumus2");
+		link("music/library_3", "menumus10");
+		link("hands/wood", "drawwood");
+		link("hands/stone", "drawstone");
+		link("hands/iron_ore", "drawmetal");
+		link("hands/berries", "drawberry");
+		link("hands/herbs", "drawleaves");
+		link("hands/raw_meat", "drawmeat");
+		link("hands/cooked_meat", "drawmeat");
+		link("hands/water_flask_empty", "drawwater_boddle");
+		link("hands/water_flask_full", "drawwater");
+		link("hands/bandage", "drawbandaid");
+		link("hands/splint", "drawbranch");
+		link("hands/stone_axe", "drawaxe");
+		link("hands/stone_pickaxe", "drawhammer");
+		link("hands/iron_axe", "drawaxe");
+		link("hands/spear", "drawspear");
+		link("hands/wooden_bow", "drawbow");
+		link("hands/arrow", "drawarrow");
+		link("hands/reeds", "drawleaves");
+		link("hands/shell", "drawoyster");
+		link("hands/crystal", "drawlarge_crystal_fragment");
+		link("hands/fruit", "drawapple");
+		link("hands/raw_fish", "drawfish");
+		link("hands/cooked_fish", "drawfish");
+		link("hands/smoked_meat", "drawmeat");
+		link("hands/hot_stew", "drawbowl");
+		link("hands/tea", "drawcup");
+		link("hands/reed_wrap", "drawbandaid");
+		link("hands/fishing_rod", "drawfishing_pole");
+		link("hands/iron_sword", "drawsword");
+		link("hands/crystal_spear", "drawlance");
+		link("hands/winter_coat", "drawjacket");
+		link("hands/iron_vest", "drawwaterproof_vest");
+		link("hands/campfire_kit", "drawflint");
+		link("hands/craft_bench_kit", "drawhammer");
+		link("hands/chest_kit", "drawwoodbox");
+		link("hands/beacon_kit", "drawbell");
+		menus = true;
+		string[] menu_cues = {"menumove", "menuopen", "menuselect", "menuedge", "menuwrap", "menuvolta2", "invclose"};
+		for (uint i = 0; i < menu_cues.length(); i++)
+			if (!bank.file_exists(menu_cues[i] + ".ogg")) menus = false;
+	}
+
+	string choose(const string&in cue) {
+		if (!enabled || @bank == null) return "";
+		string key = cue;
+		if (cue.starts_with("steps/") && cue.length() > 12 && cue.substr(cue.length() - 6, 1) == "_")
+			key = cue.substr(0, cue.length() - 6) + ".ogg";
+		string[]@ choices;
+		if (variants.get(key, @choices)) {
+			int old = -1;
+			previous.get(key, old);
+			int pick = random(0, int(choices.length()) - (old >= 0 ? 2 : 1));
+			if (old >= 0 && pick >= old) pick++;
+			previous.set(key, pick);
+			return choices[uint(pick)];
+		}
+		string single;
+		clips.get(key, single);
+		return single;
+	}
+}
+
+SoundLibrary g_library;

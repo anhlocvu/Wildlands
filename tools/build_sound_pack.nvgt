@@ -1,0 +1,116 @@
+// Build a standalone NVGT pack from a sound library. Use absolute paths.
+// nvgt tools/build_sound_pack.nvgt -- <folder> <output.dat> [--verify]
+// nvgt tools/build_sound_pack.nvgt -- <folder> <output folder> --banks [--verify]
+#pragma console
+#include "../common/library_sort.nvgt"
+
+void pack_check(bool ok, const string&in message) {
+	if (ok) return;
+	println("ERROR: " + message);
+	exit(1);
+}
+
+void collect_library(const string&in root, const string&in prefix, string[]@ files, uint depth = 0) {
+	pack_check(depth < 32, "Too many nested folders at " + prefix);
+	string[]@ names = find_files(root + "/" + prefix + "*");
+	for (uint i = 0; i < names.length(); i++) {
+		string name = names[i].lower();
+		if (name.ends_with(".ogg") || name.ends_with(".wav") || name.ends_with(".mp3")
+			|| name == "ver.txt" || name == "list.txt" || name == "pack_rev.txt" || name == "desktop.ini")
+			files.insert_last(prefix + names[i]);
+	}
+	string[]@ folders = find_directories(root + "/" + prefix + "*");
+	for (uint i = 0; i < folders.length(); i++) {
+		if (folders[i] != "." && folders[i] != "..")
+			collect_library(root, prefix + folders[i] + "/", files, depth + 1);
+	}
+}
+
+uint64 write_bank(const string&in root, const string&in dest, string[]@ files, bool verify) {
+	pack_file bank;
+	string temp = dest + ".partial";
+	if (!verify) {
+		pack_check(!file_exists(dest) && !file_exists(temp), "Choose a new name. Refusing to overwrite an existing pack.");
+		pack_check(bank.create(temp), "Cannot create " + temp);
+		for (uint i = 0; i < files.length(); i++) {
+			string path = root + "/" + files[i];
+			pack_check(bank.add_file(path, files[i]), "Cannot pack " + files[i]);
+			if ((i + 1) % 1000 == 0) println("Packed " + (i + 1) + " of " + files.length());
+		}
+		pack_check(bank.close(), "Cannot finalize pack.");
+	}
+	pack_check(bank.open(verify ? dest : temp), "Cannot open the pack.");
+	pack_check(bank.file_count == files.length(), "Wrong number of entries.");
+	uint64 total = 0;
+	for (uint i = 0; i < files.length(); i++) {
+		file input;
+		pack_check(input.open(root + "/" + files[i], "rb"), "Cannot read " + files[i]);
+		uint64 size = input.get_size();
+		pack_check(bank.get_file_size(files[i]) == int64(size), "Size mismatch for " + files[i]);
+		datastream@ entry = bank.get_file(files[i]);
+		pack_check(@entry != null && entry.active, "Missing " + files[i]);
+		total += size;
+		while (size > 0) {
+			uint n = size > 65536 ? 65536 : uint(size);
+			string data = entry.read(n);
+			pack_check(data.length() == n && data == input.read(n), "Contents differ for " + files[i]);
+			size -= n;
+		}
+		input.close();
+	}
+	bank.close();
+	if (!verify) pack_check(file_move(temp, dest), "Cannot publish verified pack at " + dest);
+	return total;
+}
+
+void main() {
+	bool banks = ARGS.length() >= 4 && ARGS[3] == "--banks";
+	bool verify = ARGS.length() >= 4 && ARGS[ARGS.length() - 1] == "--verify";
+	pack_check(ARGS.length() == uint(3 + (banks ? 1 : 0) + (verify ? 1 : 0)),
+		"Pass absolute paths to the source and destination, optionally followed by --banks and/or --verify.");
+	string root = ARGS[1];
+	string dest = ARGS[2];
+	pack_check(directory_exists(root) && (banks || dest.lower().ends_with(".dat")), "Check source and destination.");
+	string[] files;
+	collect_library(root, "", files);
+	sort_library_names(files);
+	pack_check(files.length() > 0, "No sounds found.");
+	uint64 total = 0;
+	if (!banks) {
+		total = write_bank(root, dest, files, verify);
+	} else {
+		if (!directory_exists(dest) && !verify) pack_check(directory_create(dest), "Cannot create " + dest);
+		// Put menu effects in the same bank. NVGT menus take one pack handle.
+		string[] ordered, rest;
+		for (uint i = 0; i < files.length(); i++) {
+			if ((files[i].starts_with("menu") && !files[i].starts_with("menumus")) || files[i].starts_with("invclose"))
+				ordered.insert_last(files[i]);
+			else rest.insert_last(files[i]);
+		}
+		for (uint i = 0; i < rest.length(); i++) ordered.insert_last(rest[i]);
+		uint part = 0;
+		uint64 size = 0;
+		string[] group;
+		for (uint i = 0; i <= ordered.length(); i++) {
+			uint64 next = 0;
+			if (i < ordered.length()) {
+				file source;
+				pack_check(source.open(root + "/" + ordered[i], "rb"), "Cannot open " + ordered[i]);
+				next = source.get_size();
+				source.close();
+			}
+			// A single long recording stays intact, even if it exceeds the target.
+			if (group.length() > 0 && (i == ordered.length() || size + next > 48 * 1024 * 1024)) {
+				string name = "sounds-" + (part < 10 ? "0" : "") + part + ".dat";
+				total += write_bank(root, dest + "/" + name, group, verify);
+				println("Verified " + name + " with " + group.length() + " files.");
+				group.resize(0);
+				size = 0;
+				part++;
+			}
+			if (i < ordered.length()) { group.insert_last(ordered[i]); size += next; }
+		}
+		pack_check(find_files(dest + "/sounds-*.dat").length() == part, "Unexpected number of bank files");
+	}
+	println("PASS: verified " + files.length() + " files, " + total + " bytes.");
+}

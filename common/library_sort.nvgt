@@ -1,0 +1,24 @@
+// The SDK array sort is quadratic on pack_file.list_files() order.
+// Merge runs in bounded passes so the first spoken menu stays responsive.
+void sort_library_names(string[]@ names) {
+	uint n = names.length();
+	if (n < 2) return;
+	string[] temp(n);
+	string[]@ from = names;
+	string[]@ into = temp;
+	for (uint width = 1; width < n; width *= 2) {
+		for (uint start = 0; start < n; start += width * 2) {
+			uint mid = start + width < n ? start + width : n;
+			uint end = mid + width < n ? mid + width : n;
+			uint i = start, j = mid;
+			for (uint k = start; k < end; k++) {
+				if (j >= end || (i < mid && from[i] <= from[j])) into[k] = from[i++];
+				else into[k] = from[j++];
+			}
+		}
+		string[]@ hold = from;
+		@from = into;
+		@into = hold;
+	}
+	if (@from != @names) names = from;
+}

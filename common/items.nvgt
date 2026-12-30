@@ -141,6 +141,34 @@ void init_catalog() {
 	reg_item("wooden_bow", "Wooden Bow", "weapon", 1, 0, 28, 22.0, 950, 0, 0, 0, 0);
 	reg_item("arrow", "Wooden Arrow", "ammo", 60, 0, 0, 0.0, 0, 0, 0, 0, 0);
 
+	// Expedition supplies, clothing and tools
+	reg_item("reeds", "River Reeds", "raw", 40, 0, 0, 0, 0, 0, 0, 0, 0);
+	reg_item("shell", "Pearl Shell", "raw", 20, 0, 0, 0, 0, 0, 0, 0, 0);
+	reg_item("crystal", "Signal Crystal", "raw", 20, 0, 0, 0, 0, 0, 0, 0, 0);
+	reg_item("fruit", "Fresh Dates", "food", 20, 0, 0, 0, 0, 3, 16, 8, 0);
+	reg_item("mushroom", "Cap Mushroom", "food", 20, 0, 0, 0, 0, 2, 10, 2, 0);
+	reg_item("raw_fish", "Raw Fish", "food", 15, 0, 0, 0, 0, -3, 10, 0, 0);
+	reg_item("cooked_fish", "Grilled Fish", "food", 15, 0, 0, 0, 0, 10, 38, 5, 8);
+	reg_item("smoked_meat", "Smoked Meat", "food", 15, 0, 0, 0, 0, 18, 60, 0, 14);
+	reg_item("hot_stew", "Fish and Mushroom Stew", "food", 10, 0, 0, 0, 0, 24, 50, 25, 30);
+	reg_item("tea", "Hot Herbal Tea", "drink", 10, 0, 0, 0, 0, 12, 0, 40, 35);
+	reg_item("reed_wrap", "Reed Dressing", "med", 10, 0, 0, 0, 1200, 18, 0, 0, 0);
+	reg_item("fishing_rod", "Fishing Rod", "tool", 1, 1, 5, 2.0, 900, 0, 0, 0, 0);
+	reg_item("iron_sword", "Iron Sword", "weapon", 1, 2, 26, 2.4, 600, 0, 0, 0, 0);
+	reg_item("crystal_spear", "Crystal Spear", "weapon", 1, 2, 32, 3.2, 800, 0, 0, 0, 0);
+	reg_item("winter_coat", "Winter Coat", "armor", 1, 1, 0, 0, 0, 0, 0, 0, 0);
+	reg_item("iron_vest", "Iron Vest", "armor", 1, 2, 0, 0, 0, 0, 0, 0, 0);
+
+	// Small field projects. Make cord at the creek, then weave a net or
+	// sleeping mat, or take it to a bench to bind a shield.
+	reg_item("reed_cord", "Reed Cord", "raw", 24, 0, 0, 0, 0, 0, 0, 0, 0);
+	reg_item("cast_net", "Cast Net", "tool", 1, 1, 0, 0, 0, 0, 0, 0, 0);
+	reg_item("reed_mat", "Reed Mat", "tool", 1, 1, 0, 0, 0, 0, 0, 0, 0);
+	reg_item("buckler", "Wooden Buckler", "tool", 1, 1, 10, 2.0, 720, 0, 0, 0, 0);
+	reg_item("fruit_mix", "Berry and Date Mix", "food", 12, 0, 0, 0, 0, 6, 40, 14, 0);
+	reg_item("fish_parcel", "Leaf-Wrapped Fish", "food", 10, 0, 0, 0, 0, 16, 48, 9, 15);
+	reg_item("mushroom_broth", "Mushroom Broth", "food", 10, 0, 0, 0, 0, 12, 32, 18, 24);
+
 	// Structure Placement Kits
 	reg_item("campfire_kit", "Campfire Kit", "kit", 5, 0, 0, 0.0, 0, 0, 0, 0, 0, "campfire");
 	reg_item("craft_bench_kit", "Crafting Bench Kit", "kit", 3, 0, 0, 0.0, 0, 0, 0, 0, 0, "craft_bench");
@@ -172,6 +200,25 @@ void init_catalog() {
 	reg_recipe("r_chest", "chest_kit", 1, true, false, "wood", 6, "iron_ore", 1);
 	reg_recipe("r_beacon", "beacon_kit", 1, true, false, "wood", 3, "iron_ore", 2);
 
+	reg_recipe("r_rod", "fishing_rod", 1, false, false, "wood", 2, "reeds", 2);
+	reg_recipe("r_fish", "cooked_fish", 1, false, true, "raw_fish", 1);
+	reg_recipe("r_stew", "hot_stew", 1, false, true, "raw_fish", 1, "mushroom", 2, "herbs", 1);
+	reg_recipe("r_smoked", "smoked_meat", 1, false, true, "raw_meat", 1, "wood", 1, "herbs", 1);
+	reg_recipe("r_tea", "tea", 1, false, true, "herbs", 2, "berries", 1);
+	reg_recipe("r_wrap", "reed_wrap", 1, false, false, "reeds", 2, "herbs", 1);
+	reg_recipe("r_coat", "winter_coat", 1, false, false, "reeds", 4, "hide", 2);
+	reg_recipe("r_vest", "iron_vest", 1, true, false, "iron_ore", 4, "hide", 2);
+	reg_recipe("r_sword", "iron_sword", 1, true, true, "iron_ore", 3, "wood", 1);
+	reg_recipe("r_crystal_spear", "crystal_spear", 1, true, false, "crystal", 2, "spear", 1, "reeds", 2);
+
+	reg_recipe("r_cord", "reed_cord", 1, false, false, "reeds", 2);
+	reg_recipe("r_net", "cast_net", 1, false, false, "reed_cord", 3, "stone", 2);
+	reg_recipe("r_mat", "reed_mat", 1, false, false, "reed_cord", 1, "reeds", 3);
+	reg_recipe("r_buckler", "buckler", 1, true, false, "wood", 4, "reed_cord", 2);
+	reg_recipe("r_fruit_mix", "fruit_mix", 1, false, false, "berries", 1, "fruit", 1);
+	reg_recipe("r_fish_parcel", "fish_parcel", 1, false, true, "raw_fish", 1, "reeds", 1);
+	reg_recipe("r_broth", "mushroom_broth", 1, false, true, "mushroom", 2, "herbs", 1);
+
 	// Structures
 	reg_struct("wood_wall", "Wooden Wall", 160, true, true, false, false, false, false, false, false, 3.0, 0.5);
 	reg_struct("wood_door", "Wooden Door", 130, true, true, true, true, false, false, false, false, 3.0, 0.5);
@@ -183,6 +230,11 @@ void init_catalog() {
 	reg_struct("beacon", "Sound Beacon", 100, false, false, false, false, false, false, false, true, 2.0, 0.4);
 
 	// Wildlife Species & Bots
+	reg_species("horse", "Wild Horse", 85, 6.1, false, 12, 0, 0, 0, 1500, "wildlife/horse.ogg", "", "wildlife/horse_hurt.ogg", "hide", 2);
+	reg_species("duck", "Marsh Duck", 18, 3.6, false, 6, 0, 0, 0, 1500, "wildlife/ducks.ogg", "", "wildlife/rabbit_rustle.ogg", "raw_meat", 1);
+	reg_species("boar", "Wild Boar", 75, 4.1, true, 10, 2.2, 15, 720, 1550, "wildlife/boar.ogg", "wildlife/boar_attack.ogg", "wildlife/boar.ogg", "raw_meat", 3);
+	reg_species("ice_bear", "Ice Bear", 160, 3.6, true, 13, 2.5, 26, 900, 2000, "wildlife/ice_bear.ogg", "wildlife/ice_bear_attack.ogg", "wildlife/wolf_hurt.ogg", "hide", 3);
+	reg_species("coyote", "Sand Coyote", 48, 5.2, true, 12, 1.9, 12, 500, 1400, "wildlife/coyote.ogg", "wildlife/coyote_attack.ogg", "wildlife/wolf_hurt.ogg", "hide", 1);
 	reg_species("rabbit", "Rabbit", 20, 4.4, false, 7.0, 0.0, 0, 0, 1500, "wildlife/rabbit_rustle.ogg", "", "wildlife/rabbit_rustle.ogg", "raw_meat", 1);
 	reg_species("deer", "Wild Deer", 45, 5.4, false, 9.0, 0.0, 0, 0, 2000, "wildlife/deer_call.ogg", "", "wildlife/deer_call.ogg", "raw_meat", 2);
 	reg_species("wolf", "Timber Wolf", 65, 4.9, true, 14.0, 2.1, 14, 550, 1400, "wildlife/wolf_growl.ogg", "wildlife/wolf_attack.ogg", "wildlife/wolf_hurt.ogg", "raw_meat", 2);
@@ -221,6 +273,69 @@ SpeciesDef@ find_species(const string&in kind) {
 		if (g_species[i].kind == kind) return @g_species[i];
 	}
 	return null;
+}
+
+// Capacity after a proposed exchange, before touching the live inventory.
+// Prevents half-filled stacks duplicating loot or eating crafting materials.
+bool pack_can_receive(ItemStack@[]@ inv, const string&in item_id, int qty, RecipeDef@ cost = null) {
+	ItemDef@ def = find_item(item_id);
+	if (@def == null || qty <= 0) return false;
+	int[] remaining;
+	if (@cost != null) remaining = cost.ing_qtys;
+	int space = (MAX_INV_SLOTS - int(inv.length())) * def.stack_max;
+	for (int i = int(inv.length()) - 1; i >= 0; i--) {
+		ItemStack@ st = inv[uint(i)];
+		int left = st.qty;
+		if (@cost != null) {
+			int j = cost.ing_ids.find(st.id);
+			if (j >= 0) {
+				int used = clampi(remaining[uint(j)], 0, left);
+				left -= used;
+				remaining[uint(j)] -= used;
+			}
+		}
+		if (left <= 0) space += def.stack_max;
+		else if (st.id == item_id) space += def.stack_max - left;
+	}
+	return space >= qty;
+}
+
+RecipeDef@ batch_cost(RecipeDef@ rec, int batches) {
+	RecipeDef cost;
+	cost.ing_ids = rec.ing_ids;
+	for (uint i = 0; i < rec.ing_qtys.length(); i++) cost.ing_qtys.insert_last(rec.ing_qtys[i] * batches);
+	return cost;
+}
+
+string item_name(const string&in id) {
+	ItemDef@ def = find_item(id);
+	return @def != null ? def.name : id;
+}
+
+string material_from_node(const string&in kind) {
+	if (kind == "tree" || kind == "driftwood") return "wood";
+	if (kind == "rock") return "stone";
+	if (kind == "berry_bush") return "berries";
+	if (kind == "herb_patch") return "herbs";
+	if (kind == "iron_vein") return "iron_ore";
+	if (kind == "mushrooms") return "mushroom";
+	if (kind == "shells") return "shell";
+	if (kind == "crystals") return "crystal";
+	if (kind == "reeds" || kind == "fruit") return kind;
+	return "";
+}
+
+bool fits_hands(RecipeDef@ rec, const string&in left, const string&in right) {
+	if (@rec == null || (left == "" && right == "")) return false;
+	if (left != "" && rec.ing_ids.find(left) < 0) return false;
+	if (right != "" && rec.ing_ids.find(right) < 0) return false;
+	if (left == right) return rec.ing_qtys[uint(rec.ing_ids.find(left))] >= 2;
+	return true;
+}
+
+bool field_recipe(RecipeDef@ rec) {
+	return rec.id == "r_cord" || rec.id == "r_net" || rec.id == "r_mat" || rec.id == "r_buckler"
+		|| rec.id == "r_fruit_mix" || rec.id == "r_fish_parcel" || rec.id == "r_broth";
 }
 
 string encode_item_stacks(ItemStack@[]@ items) {

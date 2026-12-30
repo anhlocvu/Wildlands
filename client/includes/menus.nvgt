@@ -4,15 +4,14 @@
 #include "staff_ui.nvgt"
 #include "tutorial.nvgt"
 #include "radar_hud.nvgt"
-
-void pump_menu_net(NetClient@ nc) {
-	if (@nc != null && nc.state != CONN_IDLE) nc.pump();
-	g_audio.tick_menu_audio();
-}
+#include "expedition_ui.nvgt"
+#include "key_practice.nvgt"
+#include "gear_info.nvgt"
+#include "gear_ui.nvgt"
+#include "nearby.nvgt"
 
 string format_inv_item_label(NetClient@ nc, ItemStack@ st) {
-	ItemDef@ d = find_item(st.id);
-	string name = (@d != null ? d.name : st.id) + " x" + st.qty;
+	string name = gear_name(nc, st.id) + " x" + st.qty;
 	bool in_left = (nc.left_hand_id == st.id);
 	bool in_right = (nc.right_hand_id == st.id);
 	string[] tags;
@@ -34,151 +33,30 @@ string format_inv_item_label(NetClient@ nc, ItemStack@ st) {
 	return name + " (" + joined + ")";
 }
 
-void run_inventory_menu(NetClient@ nc) {
-	g_audio.play_ui_cue("ui/inv_open.ogg", 0.85f);
-	bool first_open = true;
-	int focus_idx = 0;
-
-	while (nc.state == CONN_READY) {
-		menu m;
-		init_std_menu(m, "Inventory, " + nc.inv.length() + " items. Up and Down to browse, Left Arrow for left hand, Right Arrow for right hand, Enter to use or equip, Escape to close.");
-		m.open_sound = "";
-		m.close_sound = "inv_close.ogg";
-		if (!first_open) {
-			m.automatic_intro = false;
-			m.intro_interrupt = false;
-		}
-		first_open = false;
-
-		int built_inv_count = int(nc.inv.length());
-		if (nc.inv.length() == 0) {
-			m.add_item("Your pack is empty.", "__empty");
-		} else {
-			for (uint i = 0; i < nc.inv.length(); i++) {
-				m.add_item(format_inv_item_label(nc, nc.inv[i]), "" + i);
-			}
-		}
-		m.add_item("Back", "__back");
-		if (focus_idx > 0 && focus_idx < int(m.item_count)) m.set_focused_item(focus_idx, false);
-
-		while (m.monitor()) {
-			wait(5);
-			pump_menu_net(nc);
-			if (nc.state != CONN_READY) return;
-			if (int(nc.inv.length()) != built_inv_count) {
-				focus_idx = m.focused_item;
-				if (focus_idx >= int(nc.inv.length())) focus_idx = nc.inv.length() > 0 ? int(nc.inv.length()) - 1 : 0;
-				break;
-			}
-			bool assign_left = key_pressed(KEY_LEFT);
-			bool assign_right = key_pressed(KEY_RIGHT);
-			if (assign_left || assign_right) {
-				int pos = m.focused_item;
-				if (pos >= 0 && pos < int(nc.inv.length())) {
-					string side = assign_left ? "left" : "right";
-					uint prev_seq = nc.inv_seq;
-					nc.send_control(pkt_4("ACT", "assign_hand", side, "" + pos));
-					timer wt;
-					while (wt.elapsed < 350 && nc.inv_seq == prev_seq && nc.state == CONN_READY) {
-						wait(5);
-						pump_menu_net(nc);
-					}
-					if (int(nc.inv.length()) != built_inv_count) {
-						focus_idx = pos;
-						break;
-					}
-					for (uint i = 0; i < nc.inv.length() && int(i) < m.item_count; i++) {
-						m.set_item_text(int(i), format_inv_item_label(nc, nc.inv[i]));
-					}
-				}
-			}
-		}
-		if (int(nc.inv.length()) != built_inv_count) continue;
-		string sel = m.selected_item_id;
-		if (sel.length() == 0) return; // Escape already played m.close_sound (inv_close.ogg)
-		if (sel == "__back" || sel == "__empty") {
-			g_audio.play_ui_cue("ui/inv_close.ogg", 0.85f);
-			return;
-		}
-		int idx = safe_int(sel, 0, int(nc.inv.length()) - 1, -1);
-		if (idx < 0) return;
-		focus_idx = idx;
-
-		ItemStack@ chosen = nc.inv[uint(idx)];
-		ItemDef@ idf = find_item(chosen.id);
-		if (@idf != null && idf.category == "kit") {
-			nc.send_control("ACT|build|" + (idf.build_type.length() > 0 ? idf.build_type : idf.id));
-			g_audio.play_ui_cue("ui/inv_close.ogg", 0.85f);
-			return;
-		} else if (@idf != null && (idf.category == "food" || idf.category == "drink" || idf.category == "med" || idf.category == "armor" || idf.category == "weapon" || idf.category == "tool")) {
-			int target_hand = 1;
-			if (nc.right_hand_id == chosen.id && nc.left_hand_id != chosen.id) target_hand = 2;
-			else if (nc.left_hand_id != chosen.id) {
-				uint seq0 = nc.inv_seq;
-				nc.send_control(pkt_4("ACT", "assign_hand", "left", "" + idx));
-				timer wt0;
-				while (wt0.elapsed < 300 && nc.inv_seq == seq0 && nc.state == CONN_READY) { wait(5); pump_menu_net(nc); }
-			}
-			if (nc.active_hand != target_hand) {
-				uint seq1 = nc.inv_seq;
-				nc.send_control("ACT|hand|" + target_hand);
-				timer wt1;
-				while (wt1.elapsed < 300 && nc.inv_seq == seq1 && nc.state == CONN_READY) { wait(5); pump_menu_net(nc); }
-			}
-			nc.send_control("ACT|use_hand");
-		} else {
-			say((@idf != null ? idf.name : chosen.id) + " x" + chosen.qty + ", category " + (@idf != null ? idf.category : "item") + ".", true);
-		}
-		timer wt;
-		while (wt.elapsed < 220) { wait(5); pump_menu_net(nc); }
-	}
-}
-
-void run_crafting_menu(NetClient@ nc) {
-	while (nc.state == CONN_READY) {
-		menu m;
-		init_std_menu(m, "Crafting Menu. %0 recipes.");
-		for (uint i = 0; i < g_recipes.length(); i++) {
-			RecipeDef@ r = g_recipes[i];
-			ItemDef@ out_d = find_item(r.output_id);
-			string ing_text = "";
-			bool can = true;
-			for (uint k = 0; k < r.ing_ids.length(); k++) {
-				int have = nc.count_inv(r.ing_ids[k]);
-				int need = r.ing_qtys[k];
-				if (have < need) can = false;
-				ItemDef@ id_d = find_item(r.ing_ids[k]);
-				if (k > 0) ing_text += ", ";
-				ing_text += need + " " + (@id_d != null ? id_d.name : r.ing_ids[k]) + " (" + have + ")";
-			}
-			string req = r.requires_bench ? ", needs Craft Bench" : (r.requires_fire ? ", needs Campfire" : "");
-			string label = (can ? "[Ready] " : "[Need] ") + (@out_d != null ? out_d.name : r.output_id)
-				+ (r.output_qty > 1 ? " x" + r.output_qty : "") + ": " + ing_text + req;
-			m.add_item(label, r.id);
-		}
-		m.add_item("Back", "__back");
-
-		while (m.monitor()) {
-			wait(5);
-			pump_menu_net(nc);
-			if (nc.state != CONN_READY) return;
-		}
-		string rid = m.selected_item_id;
-		if (rid.length() == 0 || rid == "__back") return;
-		nc.send_control(pkt_3("ACT", "craft", rid));
-		timer wt;
-		while (wt.elapsed < 250) { wait(5); pump_menu_net(nc); }
-	}
-}
 
 void run_player_action_submenu(NetClient@ nc, ClientProfile@ prof, const string&in target) {
 	menu pm;
 	init_std_menu(pm, "Actions for " + target + ". %0 options.");
 	pm.add_item("Send Private Message", "pm");
 	pm.add_item("Inspect Player Profile", "profile");
+	if (!is_pk_map(nc.current_map_slug) && target != nc.my_name) {
+		if (@nc.offline != null) {
+			if (favour_people.find(target) >= 0) {
+				pm.add_item("Request from " + target, "request");
+				if (!nc.silenced(target)) {
+					WalkingTrip@ trip = nc.offline.ctx.walk;
+					if (@trip == null || trip.guide != target) pm.add_item("Supply pickups with " + target, "pickup");
+					if (@trip == null || trip.guide == target) pm.add_item("Guided walk with " + target, "walk_guide");
+				}
+			}
+			pm.add_item("Ask to follow and help", "follow");
+			pm.add_item("Stop following", "stay");
+		}
+		if (nc.expeditions) pm.add_item("Give an item", "give");
+	}
 	pm.add_item("Add Friend", "friend_add");
 	pm.add_item("Remove Friend", "friend_rem");
-	bool blocked = @prof != null && prof.is_blocked(target);
+	bool blocked = nc.silenced(target);
 	pm.add_item(blocked ? "Unblock and Unmute Player" : "Block and Mute Player", blocked ? "unblock" : "block");
 	pm.add_item("Challenge to Duel", "duel_ask");
 	pm.add_item("Accept Duel from " + target, "duel_acc");
@@ -191,6 +69,10 @@ void run_player_action_submenu(NetClient@ nc, ClientProfile@ prof, const string&
 	}
 	string act = pm.selected_item_id;
 	if (act.length() == 0 || act == "__back") return;
+	if (act == "request") { run_requests(nc, target); return; }
+	if (act == "pickup") { run_pickup_menu(nc, target); return; }
+	if (act == "walk_guide") { run_walk_menu(nc, target); return; }
+	if (act == "give") { run_give_menu(nc, target); return; }
 	if (act == "pm") {
 		string msg;
 		if (show_text_prompt("Private Message to " + target, "Message text", "", msg, MAX_CHAT_LEN)) {
@@ -252,7 +134,7 @@ void run_social_menu(NetClient@ nc, ClientProfile@ prof) {
 			string nm;
 			if (show_text_prompt("Player Lookup", "Enter player username", "", nm, MAX_NAME_LEN)) {
 				nm = sanitize_name(nm);
-				if (nm.length() > 0) run_player_action_submenu(nc, prof, nm);
+				if (nm.length() > 0) { run_player_action_submenu(nc, prof, nm); return; }
 			}
 			continue;
 		}
@@ -274,6 +156,7 @@ void run_social_menu(NetClient@ nc, ClientProfile@ prof) {
 		}
 		if (sel.starts_with("who:")) {
 			run_player_action_submenu(nc, prof, sel.substr(4));
+			return;
 		}
 	}
 }
@@ -433,25 +316,86 @@ void run_audio_mixer_form(ClientProfile@ prof, NetClient@ nc) {
 	}
 }
 
+void run_layout_menu(ClientProfile@ p, NetClient@ nc) {
+	menu layouts;
+	init_std_menu(layouts, "Keyboard layout. Each layout remembers your custom keys. Current choice, " + p.layout_name() + ".");
+	layouts.add_item("Arrow travel. Arrow keys for walking. Shift with an arrow to turn. Individual keys for health, food, hydration, energy and warmth.", "arrows");
+	layouts.add_item("Wildlands. W A S D for walking, left and right arrows to turn, one key for all vitals.", "wildlands");
+	layouts.add_item("Back", "__back");
+	string id = choose_field_item(layouts, nc, false);
+	if (id == "" || (@nc != null && nc.state != CONN_READY)) return;
+	bool previous = p.arrow_layout;
+	p.select_layout(id == "arrows");
+	if (!p.save_settings()) {
+		p.select_layout(previous);
+		say("Could not save your layout. Kept " + p.layout_name() + ".", true);
+		return;
+	}
+	say(p.layout_name() + ". " + p.key_hint("Move with {move_fwd}, {move_back}, {step_left} and {step_right}. {jump} jumps. {interact} interacts. Shift {help} practices keys."), true);
+}
+
 void run_settings_menu(ClientProfile@ prof, NetClient@ nc) {
 	if (@prof == null) return;
+	int position = -1;
 	while (true) {
 		menu m;
 		init_std_menu(m, "Settings Menu. %0 items.");
 		m.add_item("Audio Volume Mixer and HRTF (7 Layers)", "mixer");
+		m.add_item("Offline players, OOC and difficulty", "bots");
+		string[] themes = {"Wildlands", "Sound pack 1", "Sound pack 2", "Sound pack 3", "Off"};
+		m.add_item("Menu music, " + themes[uint(prof.menu_theme)], "theme");
+		if (@g_library.bank != null) {
+			m.add_item("Sound pack, " + (prof.use_sound_pack ? "on" : "off") + ", " + g_library.names.length() + " recordings. Enter to change.", "pack");
+			m.add_item("Browse or search the sound pack", "library");
+		}
 		m.add_item("Speech Output: " + (prof.use_sr ? "Screen Reader" : "Built-in TTS") + " (Toggle)", "sr_toggle");
 		m.add_item("Configure Built-in TTS Voice and Rate", "tts_cfg");
 		m.add_item("Turn Snap Step: " + prof.turn_snap_deg + " Degrees (Toggle 45 or 90)", "snap_toggle");
+		m.add_item("Keyboard layout, " + prof.layout_name(), "layout");
+		m.add_item(prof.key_hint("Swap sidestep and turn. Sidestep {step_left} or {step_right}. Turn {turn_left} or {turn_right}."), "swap_layout");
+		m.add_item("Practice keys without performing actions", "practice");
 		m.add_item("Key Remapping", "keybinds");
 		m.add_item("Saved Server Credentials Wallet", "wallet");
 		m.add_item("Back", "__back");
+		if (position >= 0 && position < m.item_count) {
+			m.automatic_intro = false;
+			m.set_focused_item(position, false);
+			say(m.get_item_text(position), false);
+		}
 
 		while (m.monitor()) { wait(5); pump_menu_net(nc); }
 		string sel = m.selected_item_id;
 		if (sel.length() == 0 || sel == "__back") return;
 
-		if (sel == "mixer") {
+		position = m.selected_item;
+		if (sel == "bots") {
+			run_bot_options(prof, nc);
+		} else if (sel == "mixer") {
 			run_audio_mixer_form(prof, nc);
+		} else if (sel == "theme") {
+			menu music;
+			init_std_menu(music, "Menu music. Volume is controlled by the music layer.");
+			for (uint i = 0; i < themes.length(); i++) {
+				if (i > 0 && i < 4 && (!prof.use_sound_pack || !g_library.clips.exists("music/library_" + i + ".ogg"))) continue;
+				music.add_item(themes[i] + (i == uint(prof.menu_theme) ? ", selected" : ""), "" + i);
+			}
+			music.add_item("Back", "__back");
+			string selection = choose_field_item(music, nc, false);
+			if (selection == "") continue;
+			prof.menu_theme = safe_int(selection, 0, 4, 0);
+			prof.save_settings();
+			g_audio.apply_profile(prof);
+		} else if (sel == "pack") {
+			prof.use_sound_pack = !prof.use_sound_pack;
+			prof.save_settings();
+			g_audio.apply_profile(prof);
+			if (@nc != null && nc.map_loaded) {
+				g_audio.amb_curr_path = "";
+				g_audio.set_map(nc.map);
+			}
+			say(prof.use_sound_pack ? "Sound pack enabled." : "Built-in sounds enabled.", true);
+		} else if (sel == "library") {
+			run_sound_browser(nc);
 		} else if (sel == "sr_toggle") {
 			prof.use_sr = !prof.use_sr;
 			prof.save_settings();
@@ -468,6 +412,13 @@ void run_settings_menu(ClientProfile@ prof, NetClient@ nc) {
 			prof.turn_snap_deg = (prof.turn_snap_deg == 45) ? 90 : 45;
 			prof.save_settings();
 			say("Turn snap set to " + prof.turn_snap_deg + " degrees.", true);
+		} else if (sel == "layout") {
+			run_layout_menu(prof, nc);
+		} else if (sel == "swap_layout") {
+			prof.swap_turn_and_step();
+			prof.save_settings();
+		} else if (sel == "practice") {
+			run_key_practice(prof, nc, true);
 		} else if (sel == "keybinds") {
 			show_keybinds_form(prof);
 		} else if (sel == "wallet") {
@@ -547,8 +498,9 @@ void run_credits_menu(NetClient@ nc = null) {
 		"Creator, Game Design and Lead Developer: LC Boy",
 		"Server Architecture and Authoritative Networking: LC Boy (ENet Multi-Map Engine)",
 		"3D Spatial Audio and Acoustic Pipeline: Steam Audio HRTF, Wall Low-Pass Occlusion, and Zone Reverb",
-		"Accessibility and Screen-Reader Interface: Arrow-Key Menus, 6-Channel Message Buffers, and STW 6-Category Tracker",
-		"Audio Assets and Open-Source Attribution: Verified CC0 Sound Libraries, listed in client/sounds/CREDITS.md",
+		"Accessibility features include arrow-key menus, seven message channels and six tracking categories.",
+		"For the original built-in sound credits, see client/sounds/CREDITS.md.",
+		"The additional sound collection was supplied separately for this build. See docs/AUDIO.md.",
 		"Engine and Tooling: Built with NonVisual Gaming Toolkit (NVGT)",
 		"Developer Note from LC Boy: Perhaps this game may never be officially opened as a live public server, but it is built to serve as a useful starter template for creating a survival online audio game from scratch."
 	};
@@ -574,6 +526,70 @@ void run_credits_menu(NetClient@ nc = null) {
 	}
 }
 
+// Limit menu construction to one page even for libraries with thousands of sounds.
+void run_sound_browser(NetClient@ nc) {
+	if (@g_library.bank == null) return;
+	bool was_playing = g_audio.menu_bgm_target;
+	g_audio.set_menu_music(false);
+	browse_recordings(nc);
+	if (was_playing) g_audio.set_menu_music(true);
+}
+
+void browse_recordings(NetClient@ nc) {
+	string query;
+	string[] matches = g_library.names;
+	uint first = 0;
+	int focus = 0;
+	const uint page = 60;
+	sound preview;
+	while (@nc == null || nc.state == CONN_READY) {
+		menu m;
+		init_std_menu(m, "Sound library. " + matches.length() + " matches. Enter plays a recording. Escape stops and returns.");
+		m.add_item("Search all recordings" + (query == "" ? "" : ", current search " + query), "search");
+		if (query != "") m.add_item("Clear search", "clear");
+		if (first > 0) m.add_item("Previous page", "prev");
+		for (uint i = first; i < first + page && i < matches.length(); i++)
+			m.add_item(matches[i] + ", " + (i + 1) + " of " + matches.length(), "" + i);
+		if (first + page < matches.length()) m.add_item("Next page", "next");
+		m.add_item("Back", "back");
+		if (focus > 0 && focus < int(m.item_count)) {
+			m.automatic_intro = false;
+			m.set_focused_item(focus, false);
+		}
+		while (m.monitor()) {
+			wait(5);
+			pump_menu_net(nc);
+			if (@nc != null && nc.state != CONN_READY) { preview.stop(); return; }
+		}
+		preview.stop();
+		string sel = m.selected_item_id;
+		if (sel == "" || sel == "back") return;
+		focus = 0;
+		if (sel == "search" || sel == "clear") {
+			string term;
+			if (sel == "search" && !show_text_prompt("Search recordings", "Part of a file name", query, term, 80)) continue;
+			query = term.lower().trim_whitespace();
+			first = 0;
+			matches.resize(0);
+			for (uint i = 0; i < g_library.names.length(); i++) {
+				if (query == "" || g_library.names[i].lower().find(query) >= 0) matches.insert_last(g_library.names[i]);
+			}
+		} else if (sel == "next") first += page;
+		else if (sel == "prev") first -= page;
+		else {
+			int idx = safe_int(sel, 0, int(matches.length()) - 1, -1);
+			if (idx < 0) continue;
+			focus = m.selected_item;
+			if (preview.stream(matches[uint(idx)], g_library.source_for(matches[uint(idx)]))) {
+				preview.set_mixer(g_audio.mix_self);
+				preview.volume = -8.0f;
+				preview.play();
+			} else say("Could not play this recording.", true);
+		}
+	}
+	preview.stop();
+}
+
 void run_learn_sounds_menu(NetClient@ nc) {
 	string[] labels = {
 		"Grass Footsteps",
@@ -594,7 +610,7 @@ void run_learn_sounds_menu(NetClient@ nc) {
 		"Wolf Growl",
 		"Bear Roar",
 		"Sonar Radar Ping",
-		"Private Message Alert",
+		"Private Message Alert", "Snow", "Ice", "Marsh", "Gravel", "Metal", "Fishing cast", "Fish on the line", "Incoming strike", "PK begins",
 		"Done"
 	};
 	string[] files = {
@@ -616,10 +632,15 @@ void run_learn_sounds_menu(NetClient@ nc) {
 		"wildlife/wolf_growl.ogg",
 		"wildlife/bear_roar.ogg",
 		"ui/sonar_ping.ogg",
-		"ui/msg_pm.ogg",
+		"ui/msg_pm.ogg", "steps/snow_1.ogg", "steps/ice_1.ogg", "steps/marsh_1.ogg", "steps/gravel_1.ogg", "steps/metal_1.ogg",
+		"world/cast.ogg", "world/bite.ogg", "combat/windup.ogg", "combat/duel_start.ogg",
 		"__done"
 	};
 
+	if (@g_library.bank != null) {
+		labels.insert_at(0, "Browse and search all " + g_library.names.length() + " recordings");
+		files.insert_at(0, "__library");
+	}
 	menu m;
 	init_std_menu(m, "Learn Game Sounds. Arrow up and down, press Enter to hear a sound.");
 	for (uint i = 0; i < labels.length(); i++) m.add_item(labels[i], files[i]);
@@ -628,7 +649,8 @@ void run_learn_sounds_menu(NetClient@ nc) {
 		while (m.monitor()) { wait(5); pump_menu_net(nc); }
 		string sel = m.selected_item_id;
 		if (sel.length() == 0 || sel == "__done") return;
-		g_audio.play_ui_cue(sel, 0.9f);
+		if (sel == "__library") run_sound_browser(nc);
+		else g_audio.play_ui_cue(sel, 0.9f);
 		// Keep same menu active for seamless previewing
 		int cur = m.selected_item;
 		m.reset(false);
@@ -639,43 +661,150 @@ void run_learn_sounds_menu(NetClient@ nc) {
 	}
 }
 
+string choose_offline_character(ClientProfile@ prof) {
+	string[] names = offline_characters(prof.app_dir());
+	menu m;
+	init_std_menu(m, "Offline characters. Each character has a separate world. Enter to play.");
+	m.add_item("Create a character and start a new world", "new");
+	for (uint i = 0; i < names.length(); i++)
+		m.add_item(names[i] + (names_match(names[i], prof.offline_name) ? ", current" : ""), "" + i);
+	m.add_item("Back", "__back");
+	while (m.monitor()) { wait(5); g_audio.tick_menu_audio(); }
+	string id = m.selected_item_id;
+	if (id == "" || id == "__back") return "";
+	if (id != "new") {
+		int picked = safe_int(id, 0, int(names.length()) - 1, -1);
+		return picked < 0 ? "" : names[uint(picked)];
+	}
+	string prompt = "Name, 3 to 20 letters A to Z, numbers, underscore or hyphen.";
+	string name;
+	while (true) {
+		string entered;
+		if (!show_text_prompt("Create offline character", prompt, name, entered, MAX_NAME_LEN)) return "";
+		name = entered.trim_whitespace();
+		if (!name_is_valid(name)) {
+			prompt = "Use 3 to 20 characters. Letters A to Z, numbers, underscore or hyphen.";
+			continue;
+		}
+		if (is_survivor_name(name)) {
+			prompt = "A bot uses that name. Try another name.";
+			continue;
+		}
+		bool taken = false;
+		for (uint i = 0; i < names.length(); i++) if (names_match(name, names[i])) taken = true;
+		if (!taken && !directory_exists(offline_dir(prof.app_dir(), name))) return name;
+		prompt = "A world already uses that name. Choose another or press Escape.";
+	}
+	return "";
+}
+
+void run_field_options(NetClient@ nc, ClientProfile@ prof) {
+	menu m;
+	init_std_menu(m, "Field actions. " + hands_summary(nc));
+	m.add_item(prof.key_hint("Choose an object within reach, Shift {interact}"), "near");
+	m.add_item(prof.key_hint("Survey nearby targets, {scan}"), "scan");
+	m.add_item(prof.key_hint("Terrain cursor, Shift {scan}"), "cursor");
+	m.add_item(prof.key_hint("Manage hands and armor, Shift {spear}"), "hands");
+	m.add_item(prof.key_hint("Combine materials in your hands, {combine}"), "combine");
+	m.add_item(prof.key_hint("Recipes ready here, Shift {craft}"), "ready");
+	m.add_item(prof.key_hint("Item guide, Shift {inventory}"), "guide");
+	if (@nc.offline != null && !is_pk_map(nc.current_map_slug)) {
+		m.add_item("Supply pickups from nearby survivors", "pickup");
+		m.add_item("Guided walk with a survivor", "walk_guide");
+	}
+	m.add_item(prof.key_hint("Gestures, Shift {who_near}"), "gestures");
+	m.add_item(prof.key_hint(nc.resting ? "Stand up, {rest}" : "Sit down to rest, {rest}"), "rest");
+	m.add_item("Back", "__back");
+	string id = choose_field_item(m, nc);
+	if (id == "near") run_nearby_actions(nc);
+	if (id == "scan") run_nearby_menu(nc);
+	if (id == "cursor") run_terrain_cursor(nc);
+	if (id == "hands") run_hands_menu(nc);
+	if (id == "combine") run_crafting_menu(nc, false, true);
+	if (id == "ready") run_crafting_menu(nc, true);
+	if (id == "guide") run_inventory_menu(nc, true);
+	if (id == "pickup") run_pickup_menu(nc);
+	if (id == "walk_guide") run_walk_menu(nc);
+	if (id == "gestures") run_gestures(nc);
+	if (id == "rest") nc.send_control("ACT|rest");
+}
+
 string run_pause_menu(NetClient@ nc, ClientProfile@ prof) {
 	menu m;
 	init_std_menu(m, "Pause Menu. %0 items.");
 	m.add_item("Resume Game", "resume");
-	m.add_item("Inventory (I)", "inv");
-	m.add_item("Crafting (C)", "craft");
-	m.add_item("Survival Building (B)", "build");
-	if (nc.my_rank >= RANK_BUILDER) m.add_item("Audio Map Builder Hub (F8)", "mapbuild");
-	m.add_item("Social and Online Players (F5)", "social");
-	if (nc.my_rank >= RANK_MOD) m.add_item("Staff Panel (F9)", "staff");
+	if (nc.expeditions) {
+		m.add_item(prof.key_hint(is_pk_map(nc.current_map_slug) ? "Arena score, weapons and exit ({expeditions})" : "Expeditions, PK, travel and market ({expeditions})"), "exp");
+		if (!nc.is_guest) m.add_item(prof.key_hint("Field journal ({journal})"), "journal");
+		m.add_item(prof.key_hint("Out of character chat ({ooc})"), "ooc");
+	}
+	m.add_item(prof.key_hint("Landmarks and trails ({landmarks})"), "map");
+	if (nc.field_actions && !is_pk_map(nc.current_map_slug)) m.add_item("Nearby actions, hands and survival", "field");
+	m.add_item(prof.key_hint("Keyboard help ({help})"), "help");
+	m.add_item(prof.key_hint("Inventory ({inventory})"), "inv");
+	m.add_item(prof.key_hint("Crafting ({craft})"), "craft");
+	m.add_item(prof.key_hint("Survival Building ({build})"), "build");
+	if (nc.my_rank >= RANK_BUILDER) m.add_item(prof.key_hint("Audio Map Builder Hub ({map_builder})"), "mapbuild");
+	m.add_item(prof.key_hint("Social and Online Players ({social})"), "social");
+	if (nc.my_rank >= RANK_MOD) m.add_item(prof.key_hint("Staff Panel ({staff_panel})"), "staff");
 	m.add_item("Settings and 7-Layer Mixer", "settings");
 	m.add_item("Interactive Audio Tutorial", "tutorial");
-	m.add_item("Guides (Builder and Staff Reference)", "guides");
+	m.add_item("Guides, controls, Quick start, builder and staff", "guides");
 	m.add_item("News and Changelog", "news");
 	m.add_item("Learn Game Sounds", "sounds");
-	m.add_item("Sign Out and Forget Saved Login", "signout");
-	m.add_item("Disconnect to Main Menu", "disconnect");
-
-	while (m.monitor()) {
-		wait(5);
-		pump_menu_net(nc);
-		if (nc.state != CONN_READY) return "disconnect";
+	if (@nc.offline != null) {
+		m.add_item("Save now and keep playing (Control S)", "save");
+		m.add_item("Save and Return to Main Menu", "disconnect");
+	} else {
+		m.add_item("Sign Out and Forget Saved Login", "signout");
+		m.add_item("Disconnect to Main Menu", "disconnect");
 	}
-	string sel = m.selected_item_id;
+
+	// Freeze the simulation on the pause screen. Resume before dispatching
+	// any command that needs the world clock (trading, fighting, travel).
+	if (@nc.offline != null) nc.offline.elapsed.pause();
+	string sel = choose_field_item(m, nc);
+	if (@nc.offline != null) nc.offline.elapsed.resume();
+	if (nc.state != CONN_READY) return "disconnect";
 	if (sel.length() == 0 || sel == "resume") return "resume";
+	if (sel == "save") { nc.save_offline(); return "resume"; }
+	if (@nc.offline != null && sel == "disconnect") {
+		if (nc.save_offline(false)) return "saved";
+		menu confirm;
+		init_std_menu(confirm, "Save failed. Keep playing and retry with Control S?");
+		confirm.add_item("Return to game", "resume");
+		confirm.add_item("Quit and discard unsaved progress", "discard");
+		nc.offline.elapsed.pause();
+		string decision = choose_field_item(confirm, nc);
+		nc.offline.elapsed.resume();
+		return decision == "discard" ? "discard" : "resume";
+	}
+	if (sel == "exp") { run_expeditions(nc, prof); return "resume"; }
+	if (sel == "map") { run_landmarks(nc); return "resume"; }
+	if (sel == "field") { run_field_options(nc, prof); return "resume"; }
+	if (sel == "journal") { run_journal_menu(nc); return "resume"; }
+	if (sel == "ooc") { run_modal_chat_input(nc, "", true); return "resume"; }
 	if (sel == "inv") { run_inventory_menu(nc); return "resume"; }
 	if (sel == "craft") { run_crafting_menu(nc); return "resume"; }
 	if (sel == "build") { run_survival_build_menu(nc); return "resume"; }
 	if (sel == "mapbuild") { run_map_builder_hub(nc); return "resume"; }
 	if (sel == "social") { run_social_menu(nc, prof); return "resume"; }
 	if (sel == "staff") { run_staff_panel(nc); return "resume"; }
-	if (sel == "settings") { run_settings_menu(prof, nc); return "resume"; }
-	if (sel == "tutorial") { run_interactive_tutorial(prof); g_audio.set_map(nc.map); return "resume"; }
+	if (sel == "settings" || sel == "tutorial" || sel == "sounds" || sel == "help") {
+		if (@nc.offline != null) nc.offline.elapsed.pause();
+		if (sel == "settings") run_settings_menu(prof, nc);
+		if (sel == "tutorial") { run_interactive_tutorial(prof); g_audio.set_map(nc.map); }
+		if (sel == "sounds") run_learn_sounds_menu(nc);
+		if (sel == "help") run_field_help(nc, prof);
+		if (@nc.offline != null) nc.offline.elapsed.resume();
+		return "resume";
+	}
 	if (sel == "guides") {
+		if (@nc.offline != null) nc.offline.elapsed.pause();
 		menu gm;
 		init_std_menu(gm, "Documentation Guides. Choose a guide.");
 		gm.add_item("Player Controls Reference", "CONTROLS.md");
+		gm.add_item("Quick start", "QUICKSTART.md");
 		gm.add_item("Audio Map Builder Guide (F8)", "BUILDER_GUIDE.md");
 		gm.add_item("Staff Operations Guide (F9)", "STAFF_GUIDE.md");
 		gm.add_item("Back", "__back");
@@ -683,10 +812,10 @@ string run_pause_menu(NetClient@ nc, ClientProfile@ prof) {
 		if (gm.selected_item_id.length() > 0 && gm.selected_item_id != "__back") {
 			run_doc_reader(nc, gm.selected_item_id, gm.selected_item_id, "See docs/" + gm.selected_item_id + " in the game folder.");
 		}
+		if (@nc.offline != null) nc.offline.elapsed.resume();
 		return "resume";
 	}
 	if (sel == "news") { run_news_menu(nc); return "resume"; }
-	if (sel == "sounds") { run_learn_sounds_menu(nc); return "resume"; }
 	if (sel == "signout") {
 		if (@prof != null) prof.remove_wallet_slot(nc.host, nc.port);
 		nc.send_control("LOGOUT");

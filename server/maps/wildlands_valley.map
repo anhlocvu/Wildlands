@@ -24,6 +24,15 @@ L|Silver Creek North|82.00|45.00|92.00|65.00|-2.00|0.00|shallow|ambience/river_l
 L|Forest Pond|28.00|88.00|38.00|96.00|-3.00|0.00|deep|ambience/river_loop.ogg
 L|Stream|50.00|40.00|53.00|41.00|-1.00|0.00|shallow|ambience/river_loop.ogg
 D|Skywatch Citadel Gate|60.00|60.00|63.00|63.00|0.00|3.00|skywatch_citadel|20.00|10.00|0.00|0|0|world/portal_travel.ogg
+D|Saltwind stagecoach|47|54|50|57|0|3|saltwind_harbour|21|18|0|90|0|world/portal_travel.ogg
+D|Frostline trail|49|66|53|69|0|3|frostline_pass|40|13|0|0|0|world/portal_travel.ogg
+D|Lantern Marsh path|87|69|91|72|0|3|lantern_marsh|44|64|0|180|0|world/portal_travel.ogg
+D|Sunscar caravan|6|22|7|26|0|3|sunscar_basin|72|16|0|270|0|world/portal_travel.ogg
+R|reeds|49|40|0|6|35
+R|driftwood|54|41|0|5|42
+R|rock|43|43|0|5|50
+R|berry_bush|40|51|0|4|45
+R|herb_patch|55|44|0|4|44
 H|Quarry Bramble Pit|16.00|12.00|20.00|15.00|0.00|2.00|10|1500|world/hazard_hit.ogg
 R|tree|22.00|74.00|0.00|5|45
 R|tree|44.00|78.00|0.00|5|45

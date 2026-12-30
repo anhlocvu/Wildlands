@@ -1,0 +1,370 @@
+// Offline survivors are normal simulated player sessions. They have hands,
+// inventory, footsteps, collision, vision, vitals and the same attack budgets.
+// They never receive credentials or own network sockets.
+#include "chat_social.nvgt"
+#include "errands.nvgt"
+#include "wayfinding.nvgt"
+
+void add_survivor(ServerCtx@ ctx, const string&in name, const string&in role, const string&in slug, int spawn_idx, int style, double dx = 0, double dy = 0) {
+	MapInstance@ mi = ctx.find_map(slug);
+	if (@mi == null || mi.map.spawns.length() <= uint(spawn_idx)) return;
+	MapSpawn@ sp = mi.map.spawns[uint(spawn_idx)];
+	PlayerSession ps;
+	ps.authed = true;
+	ps.is_guest = true;
+	ps.name = name;
+	ps.peer_id = 1000 + ctx.sessions.length();
+	ps.current_map = mi.slug;
+	ps.x = sp.x + dx; ps.y = sp.y + dy; ps.z = sp.z;
+	ps.facing = sp.facing;
+	ps.init_starter_inv();
+	ps.add_item("spear", 1);
+	ps.add_item("reed_wrap", 2);
+	ps.add_item("wood", 2);
+	ps.add_item("reeds", 2);
+	ps.assign_hand(1, "spear");
+	ps.active_hand = 1;
+	SurvivorMind brain;
+	brain.role = role;
+	brain.home = mi.slug;
+	brain.home_x = ps.x;
+	brain.home_y = ps.y;
+	brain.goal_x = ps.x;
+	brain.goal_y = ps.y;
+	brain.personality = style;
+	brain.next_think = uint64(600 + ctx.sessions.length() * 83);
+	@ps.survivor = brain;
+	if (is_pk_map(mi.slug)) {
+		@ps.arena = ArenaVisit();
+		ps.arena.weapon = style == 0 ? "iron_sword" : (style == 1 ? "wooden_bow" : "spear");
+		brain.task = "waiting for a match";
+	}
+	ctx.sessions.insert_last(ps);
+}
+
+const string[] arena_fighters = {"Kite", "Alma", "Fox", "Bram", "Ember", "Rook", "Juno", "Nox", "Tess"};
+
+bool is_survivor_name(const string&in name) {
+	for (uint i = 0; i < favour_people.length(); i++) if (names_match(name, favour_people[i])) return true;
+	for (uint i = 0; i < arena_fighters.length(); i++) if (names_match(name, arena_fighters[i])) return true;
+	return false;
+}
+
+void populate_survivors(ServerCtx@ ctx) {
+	if (!ctx.offline) return;
+	add_survivor(ctx, "Mira", "trail guide", "wildlands_valley", 0, 0, -3, 3);
+	add_survivor(ctx, "Otis", "camp cook", "wildlands_valley", 0, 1, 3, -3);
+	add_survivor(ctx, "Jun", "angler", "saltwind_harbour", 0, 2, 4, 3);
+	add_survivor(ctx, "Lin", "herbalist", "lantern_marsh", 0, 3, 5, 2);
+	add_survivor(ctx, "Ivo", "climber", "frostline_pass", 0, 4, -4, 3);
+	add_survivor(ctx, "Sable", "prospector", "cinder_vault", 0, 5, 3, -3);
+	add_survivor(ctx, "Nell", "caravan trader", "sunscar_basin", 0, 6, 3, 1);
+	add_survivor(ctx, "Rune", "lookout", "skywatch_citadel", 0, 7, 4, 2);
+	string[] roles = {"sword fighter", "archer", "spear fighter"};
+	for (uint i = 0; i < arena_ids.length(); i++) {
+		for (uint j = 0; j < 3; j++) add_survivor(ctx, arena_fighters[i * 3 + j], roles[j], arena_ids[i], int(j + 1), int(j));
+	}
+	ctx.next_conversation = 9000;
+}
+
+bool survivor_can_step(WorldMap@ map, int x, int y, double z) {
+	string mat;
+	if (map.blocked_by_wall(x, y, z, PLAYER_RADIUS, mat) || @map.find_hazard_at(x, y, z) != null) return false;
+	double support; string surface; bool deep, roof;
+	return map.find_support_at(x, y, z + 0.6, support, surface, deep, roof) && !deep && abs(support - z) < 1.5;
+}
+
+// Breadth-first detour on a bounded patch. The route is reversed to pop
+// the next step cheaply. Never cut the corner of a wall or walk into a pit.
+void survivor_path(PlayerSession@ ps, WorldMap@ map, int gx, int gy, uint64 now) {
+	SurvivorMind@ b = ps.survivor;
+	b.route.resize(0);
+	b.next_path = now + 800;
+	b.path_x = gx; b.path_y = gy;
+	int sx = round_coord(ps.x), sy = round_coord(ps.y);
+	int width = map.width + 1;
+	b.route_width = width;
+	// Allocate for the local search, even on a large builder map.
+	const int span = 49;
+	int ox = sx - 24, oy = sy - 24;
+	int start = 24 * span + 24;
+	int[] parent(span * span, -1);
+	int[] queue;
+	queue.insert_last(start);
+	parent[uint(start)] = start;
+	int best = start;
+	double best_dist = get_2d_distance(sx, sy, gx, gy);
+	int[] dx = {0, 1, 0, -1, 1, -1, -1, 1};
+	int[] dy = {1, 0, -1, 0, 1, 1, -1, -1};
+	for (uint head = 0; head < queue.length() && head < 640 && best_dist > 0; head++) {
+		int cur = queue[head];
+		int x = ox + cur % span, y = oy + cur / span;
+		for (uint i = 0; i < 8; i++) {
+			int nx = x + dx[i], ny = y + dy[i];
+			if (nx <= 0 || nx >= map.width || ny <= 0 || ny >= map.height) continue;
+			if (nx < ox || ny < oy || nx >= ox + span || ny >= oy + span) continue;
+			int key = (ny - oy) * span + nx - ox;
+			if (parent[uint(key)] != -1) continue;
+			if (!survivor_can_step(map, nx, ny, ps.z)) { parent[uint(key)] = -2; continue; }
+			if (i >= 4 && (!survivor_can_step(map, nx, y, ps.z) || !survivor_can_step(map, x, ny, ps.z))) continue;
+			parent[uint(key)] = cur;
+			queue.insert_last(key);
+			double distance = get_2d_distance(nx, ny, gx, gy);
+			if (distance < best_dist) { best = key; best_dist = distance; }
+		}
+	}
+	while (best != start) {
+		b.route.insert_last((oy + best / span) * width + ox + best % span);
+		best = parent[uint(best)];
+	}
+}
+
+void survivor_walk(PlayerSession@ ps, MapInstance@ mi, double tx, double ty, uint64 now, bool run = false) {
+	SurvivorMind@ b = ps.survivor;
+	int gx = clampi(round_coord(tx), 1, mi.map.width - 1), gy = clampi(round_coord(ty), 1, mi.map.height - 1);
+	int x = round_coord(ps.x), y = round_coord(ps.y);
+	if (gx == x && gy == y) { ps.input_mask = 0; return; }
+	int angle = round_deg(bearing_to(x, y, gx, gy));
+	int nx = x + round_coord(bearing_x(angle)), ny = y + round_coord(bearing_y(angle));
+	bool obstacle = mi.map.segment_occluded(x, y, ps.z + 1, gx, gy, ps.z + 1) || !survivor_can_step(mi.map, nx, ny, ps.z);
+	if (obstacle && now >= b.next_path && (b.route.length() == 0 || abs(gx - b.path_x) + abs(gy - b.path_y) > 4))
+		survivor_path(ps, mi.map, gx, gy, now);
+	if (!obstacle) b.route.resize(0);
+	while (b.route.length() > 0) {
+		int last = b.route[b.route.length() - 1];
+		nx = last % b.route_width;
+		ny = last / b.route_width;
+		if (nx == x && ny == y) { b.route.remove_last(); continue; }
+		if (abs(nx - x) > 1 || abs(ny - y) > 1 || !survivor_can_step(mi.map, nx, ny, ps.z)) {
+			b.route.resize(0);
+			ps.input_mask = 0;
+			return;
+		}
+		angle = round_deg(bearing_to(x, y, nx, ny));
+		break;
+	}
+	if (obstacle && b.route.length() == 0) { ps.input_mask = 0; return; }
+	ps.facing = angle;
+	ps.input_mask = IN_FWD;
+	if (run && ps.stamina > 25) ps.input_mask |= IN_SPRINT;
+}
+
+PlayerSession@ survivor_rival(ServerCtx@ ctx, MapInstance@ mi, PlayerSession@ ps, uint64 now) {
+	if (@ps.arena == null) {
+		PlayerSession@ rival = ctx.find_session_by_name(ps.duel_opponent);
+		if (@rival != null && combat_can_pvp(ctx, ps, rival, now)) return rival;
+		return null;
+	}
+	if (mi.round_end <= now) return null;
+	PlayerSession@ best;
+	double score = 1e6;
+	for (uint i = 0; i < ctx.sessions.length(); i++) {
+		PlayerSession@ p = ctx.sessions[i];
+		if (@p == @ps || !arena_member(p, mi)) continue;
+		double weight = get_2d_distance(ps.x, ps.y, p.x, p.y);
+		if (p.name == ps.survivor.target) weight -= 3.5;
+		if (mi.map.segment_occluded(ps.x, ps.y, ps.z + 1, p.x, p.y, p.z + 1)) weight += 6;
+		if (p.arena.protected_until_ms > now) weight += 5;
+		if (weight < score) { @best = p; score = weight; }
+	}
+	return best;
+}
+
+void survivor_fight(ServerCtx@ ctx, PlayerSession@ ps, MapInstance@ mi, PlayerSession@ rival, uint64 now) {
+	SurvivorMind@ b = ps.survivor;
+	double d = get_3d_distance(ps.x, ps.y, ps.z, rival.x, rival.y, rival.z);
+	bool sight = !mi.map.segment_occluded(ps.x, ps.y, ps.z + 1, rival.x, rival.y, rival.z + 1);
+	ps.input_mask = 0;
+	b.task = "fighting " + rival.name;
+	if (b.windup > 0) {
+		// Commit to the announced facing. A sidestep or a raised guard works.
+		if (now < b.windup) return;
+		b.windup = 0;
+		if (combat_can_pvp(ctx, ps, rival, now) && b.target == rival.name) combat_handle_attack(ctx, ps, now);
+		b.next_strike = now + uint64(random(480, 950) + (2 - ctx.bot_skill) * 170);
+		return;
+	}
+	b.target = rival.name;
+	bool bow = @ps.arena != null && b.personality == 1 && ps.arena.arrows > 0 && d > 4 && d <= 21 && sight;
+	if (@ps.arena != null) ps.arena.weapon = bow ? "wooden_bow" : (b.personality == 0 ? "iron_sword" : "spear");
+	double reach = bow ? 21 : (@ps.arena != null && b.personality == 0 ? 2.4 : 3.0);
+	if (!sight || d > reach) {
+		survivor_walk(ps, mi, rival.x, rival.y, now, d > 9 && ctx.bot_skill > 0);
+		return;
+	}
+	ps.facing = round_deg(bearing_to(ps.x, ps.y, rival.x, rival.y));
+	if (now >= b.next_strike && combat_can_pvp(ctx, ps, rival, now)) {
+		b.windup = now + uint64((bow ? 700 : 550) + (1 - ctx.bot_skill) * 160);
+		ps.blocking = false;
+		ctx.broadcast_sfx_3d(mi.slug, "threat", bow ? "combat/bow_draw.ogg" : "combat/windup.ogg", ps.x, ps.y, ps.z, 0.85, 24);
+	} else if (d < 3 && random(1, 100) <= 8 + 11 * ctx.bot_skill) {
+		ps.blocking = true;
+		ps.block_until_ms = now + 320;
+	} else if (bow && d < 8) ps.input_mask = IN_BACK;
+	else if (d < 2 && random(0, 3) == 1) ps.input_mask = b.personality == 0 ? IN_LEFT : IN_RIGHT;
+}
+
+bool survivor_defend(ServerCtx@ ctx, MapInstance@ mi, PlayerSession@ ps, uint64 now) {
+	if (mi.map.is_safe_at(ps.x, ps.y, ps.z)) return false;
+	WildlifeMob@ threat;
+	double closest = 8;
+	for (uint i = 0; i < mi.mobs.length(); i++) {
+		WildlifeMob@ mob = mi.mobs[i];
+		SpeciesDef@ species = find_species(mob.kind);
+		if (@species == null || !species.hostile || mob.hp <= 0) continue;
+		double d = get_3d_distance(ps.x, ps.y, ps.z, mob.x, mob.y, mob.z);
+		if (d < closest) { @threat = mob; closest = d; }
+	}
+	if (@threat == null) return false;
+	ps.survivor.task = "guarding against a " + threat.name;
+	if (closest > 2.8) survivor_walk(ps, mi, threat.x, threat.y, now);
+	else {
+		ps.facing = round_deg(bearing_to(ps.x, ps.y, threat.x, threat.y));
+		if (threat.ai_state == AI_WINDUP) { ps.blocking = true; ps.block_until_ms = now + 350; }
+		combat_handle_attack(ctx, ps, now);
+	}
+	return true;
+}
+
+// Follow the actual route around corners and over ramps. Each floor change
+// on a staircase is a separate step, so the companion can use the same
+// climb commands as the human even after the human reaches the landing.
+void remember_step(SurvivorMind@ b, PlayerSession@ lead) {
+	if (!lead.on_ground) return;
+	if (b.footprints.length() > 0) {
+		Footprint@ last = b.footprints[b.footprints.length() - 1];
+		if (last.x == lead.x && last.y == lead.y && last.z == lead.z) return;
+		// A respawn or portal transfer invalidates the previous path.
+		if (get_2d_distance(last.x, last.y, lead.x, lead.y) > 5) b.footprints.resize(0);
+	}
+	if (b.footprints.length() == 160) b.footprints.remove_at(0);
+	b.footprints.insert_last(Footprint(lead.x, lead.y, lead.z));
+}
+
+void escort_player(ServerCtx@ ctx, MapInstance@ mi, PlayerSession@ ps, PlayerSession@ lead, uint64 now) {
+	SurvivorMind@ b = ps.survivor;
+	b.task = "walking with " + lead.name;
+	double distance = get_3d_distance(ps.x, ps.y, ps.z, lead.x, lead.y, lead.z);
+	bool near = distance <= 2.4 && abs(lead.z - ps.z) < 0.6 &&
+		!mi.map.segment_occluded(ps.x, ps.y, ps.z + 1, lead.x, lead.y, lead.z + 1);
+	if (near && now >= b.next_aid && lead.hp < 40 && lead.duel_opponent == "" && lead.fish_bite == 0 &&
+		ps.remove_item("reed_wrap", 1)) {
+		b.next_aid = now + 60000;
+		lead.hp = clampi(lead.hp + 18, 1, 100);
+		ctx.broadcast_sfx_3d(mi.slug, "actors", "survival/bandage.ogg", ps.x, ps.y, ps.z, 0.7, 14);
+		ctx.send_speech(lead, MBUF_GAME, false, ps.name + " used a dressing. Health " + lead.hp + ".");
+	}
+	while (b.footprints.length() > 0) {
+		Footprint@ step = b.footprints[0];
+		if (ps.x == step.x && ps.y == step.y) {
+			if (abs(ps.z - step.z) > 0.6 && @mi.map.find_stair_at(ps.x, ps.y, ps.z) != null) {
+				ps.input_mask = step.z > ps.z ? IN_CLIMB_UP : IN_CLIMB_DOWN;
+				return;
+			}
+			b.footprints.remove_at(0);
+			continue;
+		}
+		if (near && b.footprints.length() <= 2) { ps.facing = lead.facing; return; }
+		survivor_walk(ps, mi, step.x, step.y, now, distance > 5);
+		return;
+	}
+	if (!near) survivor_walk(ps, mi, lead.x, lead.y, now, distance > 5);
+	else ps.facing = lead.facing;
+}
+
+void survivor_work(ServerCtx@ ctx, MapInstance@ mi, PlayerSession@ ps, uint64 now) {
+	SurvivorMind@ b = ps.survivor;
+	if (b.follows != "") {
+		PlayerSession@ lead = ctx.find_session_by_name(b.follows);
+		if (@lead == null || player_is_blocking(lead, ps.name.lower())) b.follow("");
+		else if (lead.current_map == mi.slug) {
+			escort_player(ctx, mi, ps, lead, now);
+			return;
+		}
+	}
+	if (now < b.pause_until) return;
+	if (now >= b.next_goal) {
+		b.resource = -1;
+		b.route.resize(0);
+		b.next_goal = now + uint64(random(11000, 21000));
+		bool gather = mi.nodes.length() > 0 && random(0, 2) != 0;
+		if (gather) {
+			uint start = uint(random(0, int(mi.nodes.length()) - 1));
+			for (uint i = 0; i < mi.nodes.length(); i++) {
+				uint k = (start + i) % mi.nodes.length();
+				ResourceNode@ node = mi.nodes[k];
+				if (node.charges < 2 || node.type == "signal" || node.type == "iron_vein" || node.type == "crystals" ||
+					abs(node.z - ps.z) > 1 || get_2d_distance(node.x, node.y, b.home_x, b.home_y) > 32) continue;
+				b.resource = int(k);
+				b.goal_x = node.x; b.goal_y = node.y;
+				b.task = "gathering " + node.type.replace("_", " ", true);
+				break;
+			}
+		}
+		if (b.resource < 0) {
+			b.task = "patrolling the camp";
+			b.goal_x = clampd(b.home_x + random(-8, 8), 2, mi.map.width - 2);
+			b.goal_y = clampd(b.home_y + random(-8, 8), 2, mi.map.height - 2);
+		}
+	}
+	if (get_2d_distance(ps.x, ps.y, b.goal_x, b.goal_y) > 1.8) {
+		survivor_walk(ps, mi, b.goal_x, b.goal_y, now);
+		return;
+	}
+	if (b.resource >= 0 && b.resource < int(mi.nodes.length()) && mi.nodes[uint(b.resource)].charges >= 2 &&
+		material_from_node(mi.nodes[uint(b.resource)].type) != "")
+		world_handle_gather(ctx, ps, now, "res:" + b.resource);
+	b.resource = -1;
+	b.task = "resting near " + mi.map.zone_name_at(ps.x, ps.y, ps.z);
+	b.pause_until = now + uint64(random(3500, 7000));
+	b.next_goal = b.pause_until;
+}
+
+void survivor_tick(ServerCtx@ ctx, PlayerSession@ ps, PlayerSession@ human, uint64 now) {
+	SurvivorMind@ b = ps.survivor;
+	if (@ctx.walk != null && ctx.walk.guide == ps.name && (ps.current_map != human.current_map || ctx.walk.slug != ps.current_map ||
+		@human.arena != null || human.duel_opponent != "" || ps.duel_opponent != "" || player_is_blocking(human, ps.name.lower()))) end_walk(ctx);
+	if (b.order != "" && (ps.current_map != human.current_map || @human.arena != null || human.duel_opponent != "" ||
+		ps.duel_opponent != "" || player_is_blocking(human, ps.name.lower()))) b.finish_order();
+	if (b.follows == human.name && human.current_map == ps.current_map && @human.arena == null)
+		remember_step(b, human);
+	if (now < b.next_think) return;
+	b.next_think = now + 132;
+	ps.input_mask = 0;
+	if (ps.current_map != human.current_map) {
+		if (b.follows != human.name || @human.arena != null || @ps.arena != null) return;
+		MapInstance@ dest = ctx.player_map(human);
+		bool at_landing = dest.map.is_safe_at(human.x, human.y, human.z);
+		MapInstance@ from = ctx.player_map(ps);
+		for (uint i = 0; !at_landing && i < from.map.portals.length(); i++) {
+			MapPortal@ gate = from.map.portals[i];
+			if (gate.target_map == dest.slug && get_3d_distance(gate.dest_x, gate.dest_y, gate.dest_z, human.x, human.y, human.z) <= 3)
+				at_landing = true;
+		}
+		if (!at_landing) return;
+		world_transfer_player_map(ctx, ps, dest, human.x, human.y, human.z, human.facing, "none");
+		b.home_x = human.x; b.home_y = human.y;
+		b.home = dest.slug;
+		b.follow(human.name);
+		remember_step(b, human);
+	}
+	MapInstance@ mi = ctx.player_map(ps);
+	PlayerSession@ rival = survivor_rival(ctx, mi, ps, now);
+	if (@rival != null) {
+		survivor_fight(ctx, ps, mi, rival, now);
+		return;
+	}
+	b.windup = 0;
+	if (@ps.arena != null) { b.task = "waiting for a match"; return; }
+	if (ps.hp < 50 && now >= ps.next_use && ps.remove_item("reed_wrap", 1)) {
+		ps.hp = clampi(ps.hp + 18, 0, 100);
+		ps.next_use = now + 10000;
+		ctx.broadcast_sfx_3d(mi.slug, "actors", "survival/bandage.ogg", ps.x, ps.y, ps.z, 0.7, 14);
+	}
+	if (ps.hunger < 60 && (b.order != "berries" || ps.count_item("berries") > b.cargo) && ps.remove_item("berries", 1)) ps.hunger += 18;
+	if (ps.thirst < 55 && ps.remove_item("water_flask_full", 1)) ps.thirst += 40;
+	if (survivor_defend(ctx, mi, ps, now)) return;
+	if (@ctx.walk != null && ctx.walk.guide == ps.name) lead_walk(ctx, mi, ps, human, now);
+	else if (b.order != "") work_pickup(ctx, mi, ps, human, now);
+	else survivor_work(ctx, mi, ps, now);
+}

@@ -1,0 +1,42 @@
+M|Saltwind Harbour|90|76|-8|22|sand|ambience/harbour.ogg|0|1|1|auto
+S|The Net Loft|21|18|0|90
+S|East Pier|56|31|0|270
+P|Shore|0|0|90|76|0|0|sand|floor|0|y|1
+Z|Tide Flats|0|0|90|76|-8|22|sand|ambience/harbour.ogg|0|none
+Z|Gull Market|6|6|36|33|-2|18|gravel|ambience/settlement_hearth.ogg|1|none
+Z|The Net Loft|13|12|23|24|-1|4|wood|ambience/indoor_room.ogg|1|room
+Z|East Pier|34|28|68|34|-1|6|wood|ambience/harbour.ogg|1|none
+Z|High Pasture|0|43|53|76|-1|20|grass|ambience/forest_day.ogg|0|none
+Z|Beacon Hill|57|48|84|71|-1|20|stone|ambience/wind_gust.ogg|0|none
+P|Loft roof|13|12|23|24|5|5|wood|floor|1|y|1
+W|Loft north|13|24|23|25|0|5|wood|1
+W|Loft west|12|12|13|25|0|5|wood|1
+W|Loft south|13|11|23|12|0|5|wood|1
+W|Net rack|30|23|31|28|0|2|wood|1
+L|Outer bay|69|1|89|42|-4|0|deep|ambience/harbour.ogg
+L|South of the pier|40|8|68|27|-2|0|shallow|ambience/river_loop.ogg
+L|North of the pier|44|35|68|44|-2|0|shallow|ambience/river_loop.ogg
+P|Lighthouse stairs|66|54|68|56|0|12|stone|stairs|0|y|1
+P|Lantern platform|63|56|71|64|12|12|metal|floor|1|y|1
+W|Lamp housing|66|60|68|61|12|15|metal|1
+A|Lantern pulse|builder/beacon_ping.ogg|67|61|13|28|0.42
+A|Loft fire|survival/campfire_loop.ogg|17|20|0|12|0.5
+A|Harbour tide|ambience/harbour.ogg|70|31|0|22|0.4
+D|Valley stagecoach|19|7|23|10|0|3|wildlands_valley|49|52|0|180|0|world/portal_travel.ogg
+D|Marsh ferry|64|29|67|33|0|3|lantern_marsh|10|32|0|90|0|world/portal_travel.ogg
+D|Basin caravan|17|69|21|72|0|3|sunscar_basin|34|9|0|0|0|world/portal_travel.ogg
+R|tree|10|40|0|6|40
+R|tree|32|41|0|5|40
+R|rock|32|16|0|6|45
+R|berry_bush|25|31|0|4|35
+R|herb_patch|39|52|0|4|45
+R|driftwood|38|20|0|4|38
+R|driftwood|60|28|0|4|38
+R|shells|65|34|0|4|55
+R|shells|73|45|0|6|50
+R|iron_vein|74|62|0|3|70
+R|signal|70|62|12|1|20
+E|Dune horses|5|47|34|65|0|4|7000|3|horse|1|day
+E|Grazing rabbits|30|48|50|69|0|4|5000|4|rabbit|1|always
+E|Night raiders|57|58|82|71|0|4|14000|2|bandit|1|night
+E|Bay ducks|44|36|66|42|0|3|9000|2|duck|1|always
